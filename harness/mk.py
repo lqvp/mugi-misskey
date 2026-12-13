@@ -265,7 +265,16 @@ def main():
     pr.add_argument("--field", action="append", default=[], help="name=value (repeatable, replaces all fields)")
     pr.add_argument("--bot", choices=["true", "false"])
     pr.add_argument("--pin", help="note id to pin")
-    o = p.parse_args()
+    o, extra = p.parse_known_args()
+    if o.cmd == "aff" and o.delta is None and len(extra) == 1:
+        try:
+            o.delta = int(extra[0])
+        except ValueError:
+            pass
+        else:
+            extra = []
+    if extra:
+        p.error("unrecognized arguments: " + " ".join(extra))
 
     def fid(x):
         return upload(x)["id"] if os.path.exists(x) else x

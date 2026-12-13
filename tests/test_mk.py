@@ -135,6 +135,13 @@ class SocialGuards(unittest.TestCase):
                 self.assertEqual(entry["score"], -2)
                 save.assert_not_called()
 
+    def test_affinity_accepts_negative_delta_after_note(self):
+        args = ["mk.py", "aff", "@alice", "--note", "friendly conversation", "-3"]
+        with patch("sys.argv", args), patch.object(mk, "bump_affinity", return_value={}) as bump:
+            with patch("sys.stdout", new_callable=io.StringIO):
+                mk.main()
+            bump.assert_called_once_with("@alice", -3, "friendly conversation")
+
 
 if __name__ == "__main__":
     unittest.main()
