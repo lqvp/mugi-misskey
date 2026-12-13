@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -122,6 +123,17 @@ class SocialGuards(unittest.TestCase):
         with patch.object(mk, "_load", return_value={"users": {}}), patch.object(mk, "_save"):
             self.assertEqual(mk.bump_affinity("@alice", 101)["@alice"]["score"], 100)
             self.assertEqual(mk.bump_affinity(mk.MASTER_ACCOUNT, -5)[mk.MASTER_ACCOUNT]["score"], 100)
+
+    def test_read_affinity_applies_idle_weeks_without_writing(self):
+        entry = {"score": -2, "notes": "", "last": "2026-01-01T00:00:00Z"}
+        with patch.object(mk, "_load", return_value={"users": {"@alice": entry}}), patch.object(mk, "_save") as save:
+            with patch.object(mk, "datetime", wraps=mk.datetime) as clock:
+                clock.now.return_value = mk.datetime.fromisoformat("2026-01-15T00:00:00+00:00")
+                with patch("sys.argv", ["mk.py", "aff", "@alice"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+                    mk.main()
+                self.assertEqual(json.loads(out.getvalue())["@alice"], {**entry, "score": 0})
+                self.assertEqual(entry["score"], -2)
+                save.assert_not_called()
 
 
 if __name__ == "__main__":

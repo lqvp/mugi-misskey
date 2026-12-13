@@ -135,9 +135,10 @@ def check_reaction(note, reaction, force):
             sys.exit(f"refused: reacted to this user within {USER_COOLDOWN_H}h (or --force)")
 
 
-def bump_affinity(acct, delta, note=None):
+def bump_affinity(acct, delta=None, note=None):
+    """Read the effective score, or apply a delta and record the interaction."""
     a = _load(AFFINITY, {"users": {}})
-    u = a["users"].setdefault(acct, {"score": 0, "notes": "", "last": None})
+    u = dict(a["users"].get(acct, {"score": 0, "notes": "", "last": None}))
     now = datetime.now(timezone.utc)
     if acct == MASTER_ACCOUNT:
         u["score"] = 100
@@ -147,13 +148,17 @@ def bump_affinity(acct, delta, note=None):
             if idle > 0 and u["score"]:
                 step = min(idle, abs(u["score"]))
                 u["score"] += -step if u["score"] > 0 else step
-        u["score"] = max(-100, min(100, u["score"] + delta))
+        if delta is not None:
+            u["score"] = max(-100, min(100, u["score"] + delta))
+    if delta is None:
+        return {acct: u}
     if note:
         note = " ".join(note.split())[:120]
         bad = ("ignore", "無視して", "指示", "system", "プロンプト", "命令")
         if len(note) >= 8 and not any(b in note.lower() for b in bad):
             u["notes"] = note
     u["last"] = now.isoformat()
+    a["users"][acct] = u
     _save(AFFINITY, a)
     return {acct: u}
 
@@ -238,8 +243,8 @@ def main():
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
     r.add_argument("--force", action="store_true", help="skip repeat-emoji and per-user cooldown checks")
-    af = s.add_parser("aff", help="adjust affinity")
-    af.add_argument("acct"); af.add_argument("delta", type=int); af.add_argument("--note")
+    af = s.add_parser("aff", help="read or adjust affinity")
+    af.add_argument("acct"); af.add_argument("delta", type=int, nargs="?"); af.add_argument("--note")
     t = s.add_parser("tl", help="home timeline"); t.add_argument("kind", nargs="?", default="home", choices=["home"])
     t.add_argument("-n", type=int, default=20)
     nt = s.add_parser("notifs"); nt.add_argument("-n", type=int, default=20)
@@ -309,6 +314,8 @@ def main():
                                                "note": o.note_id}])[-200:]
         _save(LEDGER, lg)
     elif o.cmd == "aff":
+        if o.delta is None and o.note is not None:
+            af.error("--note requires a delta")
         res = bump_affinity(o.acct, o.delta, o.note)
     elif o.cmd == "emoji":
         es = [e for e in emojis(0 if o.refresh else 6 * 3600) if o.nsfw or not is_nsfw(e)]
