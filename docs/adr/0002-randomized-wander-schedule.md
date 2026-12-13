@@ -1,6 +1,6 @@
 # ADR 0002: TL 巡回の時刻を Preflight check でランダムに決める
 
-- 状態: 採用
+- 状態: [ADR 0003](0003-home-timeline-and-preflight.md) により廃止。旧スクリプトは経緯を確認するために残す。
 
 ## 背景
 

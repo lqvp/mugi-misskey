@@ -1,6 +1,8 @@
 social/affinity.json
 social/state.json
 social/wander.json
+social/ledger.json
+social/*.json.tmp
 node_modules/
 .wrangler/
 .dev.vars

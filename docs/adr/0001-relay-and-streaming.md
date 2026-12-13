@@ -13,7 +13,7 @@ Bot が Misskey のメンションやリプライに数秒で反応できるよ�
 
 - Cloudflare Worker を間に置き、ヘッダー名だけを付け替える。シークレットは Worker に置かず、照合は Devin に任せる。
 - 同じ Worker の Durable Object で streaming API に常時接続し、リアクションを Webhook と同じ形で送る。取りこぼしは `i/notifications` で取り直す。
-- どちらも 1 本の Automation に集め、LLM チェックで bot と自分自身を落としてから、`message_session` で Bot 本体に届ける。
+- どちらも 1 本の Automation に集め、bot と自分自身を除いてから `message_session` で Bot 本体に届ける。判定は [ADR 0003](0003-home-timeline-and-preflight.md) で LLM チェックからスクリプトに変更した。
 - 取りこぼしに備えて、6 時間ごとの通知チェックを別の Automation で回す。
 
 ## 検討した案

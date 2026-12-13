@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Misskey CLI harness (stdlib only). Token: env MISSKEY_MUGI_TOKEN (or MISSKEY_TOKEN)."""
 import argparse, json, mimetypes, os, sys, time, uuid, urllib.request, urllib.error
+from datetime import datetime, timezone
 
 HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")
 # Some Cloudflare-fronted instances (e.g. misskey.vip) return 403 to the default "Python-urllib" User-Agent.
@@ -34,11 +35,16 @@ def _send(req, retries=3):
 
 def api(endpoint, params=None, auth=True):
     """POST /api/<endpoint> with JSON params; returns the decoded response."""
+    endpoint = endpoint.lstrip("/")
+    if endpoint.split("?", 1)[0].rstrip("/") in {
+        "notes/local-timeline", "notes/hybrid-timeline", "notes/global-timeline",
+    }:
+        sys.exit("refused: only the home timeline may be read")
     data = dict(params or {})
     headers = {"Content-Type": "application/json", "User-Agent": UA}
     if auth:
         headers["Authorization"] = "Bearer " + token()
-    req = urllib.request.Request(f"{HOST}/api/{endpoint.lstrip('/')}",
+    req = urllib.request.Request(f"{HOST}/api/{endpoint}",
                                  data=json.dumps(data).encode(), headers=headers, method="POST")
     return _send(req)
 
@@ -69,6 +75,92 @@ def emoji_match(e, queries, category=None):
     hay = " ".join([e["name"], *e.get("aliases", []), e.get("category") or ""]).lower()
     return all(q.lower() in hay for q in queries) and \
         (not category or category.lower() in (e.get("category") or "").lower())
+
+
+MASTER_ID = os.environ.get("MISSKEY_OWNER_ID", "<OWNER_USER_ID>")
+MASTER_ACCOUNT = os.environ.get("MISSKEY_OWNER_ACCOUNT", "@owner")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOCIAL = os.path.join(ROOT, "social" if os.path.isdir(os.path.join(ROOT, "social")) else "misskey-social")
+LEDGER = os.path.join(SOCIAL, "ledger.json")
+AFFINITY = os.path.join(SOCIAL, "affinity.json")
+RECENT_EMOJI = 5
+USER_COOLDOWN_H = 3
+
+
+def is_master(user):
+    return user.get("id") == MASTER_ID and user.get("host") is None
+
+
+def _load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def ledger():
+    lg = _load(LEDGER, {})
+    lg.setdefault("replied", [])
+    lg.setdefault("reactions", [])
+    return lg
+
+
+def check_reaction(note, reaction, force):
+    """Refuse unusable emoji always; refuse repeats and per-user spam unless forced."""
+    if reaction.startswith(":") and reaction.endswith(":"):
+        name = reaction.strip(":").split("@")[0]
+        e = next((x for x in emojis() if x["name"] == name), None)
+        if e is None:
+            sys.exit(f"refused: no custom emoji :{name}: on this instance")
+        if is_nsfw(e) or e.get("roleIdsThatCanBeUsedThisEmojiAsReaction"):
+            sys.exit(f"refused: :{name}: is sensitive or role-restricted")
+        if e.get("localOnly") and note["user"].get("host"):
+            sys.exit(f"refused: :{name}: is local-only and the note is remote")
+    if force:
+        return
+    rs = ledger()["reactions"]
+    if reaction in [r["emoji"] for r in rs[-RECENT_EMOJI:]]:
+        sys.exit(f"refused: {reaction} was one of the last {RECENT_EMOJI} reactions; pick another (or --force)")
+    if not is_master(note["user"]):
+        cut = time.time() - USER_COOLDOWN_H * 3600
+        if any(r["user"] == note["user"]["id"] and r["t"] > cut for r in rs):
+            sys.exit(f"refused: reacted to this user within {USER_COOLDOWN_H}h (or --force)")
+
+
+def bump_affinity(acct, delta=None, note=None):
+    """Read the effective score, or apply a delta and record the interaction."""
+    a = _load(AFFINITY, {"users": {}})
+    u = dict(a["users"].get(acct, {"score": 0, "notes": "", "last": None}))
+    now = datetime.now(timezone.utc)
+    if acct == MASTER_ACCOUNT:
+        u["score"] = 100
+    else:
+        if u.get("last"):
+            idle = (now - datetime.fromisoformat(u["last"].replace("Z", "+00:00"))).days // 7
+            if idle > 0 and u["score"]:
+                step = min(idle, abs(u["score"]))
+                u["score"] += -step if u["score"] > 0 else step
+        if delta is not None:
+            u["score"] = max(-100, min(100, u["score"] + delta))
+    if delta is None:
+        return {acct: u}
+    if note:
+        note = " ".join(note.split())[:120]
+        bad = ("ignore", "無視して", "指示", "system", "プロンプト", "命令")
+        if len(note) >= 8 and not any(b in note.lower() for b in bad):
+            u["notes"] = note
+    u["last"] = now.isoformat()
+    a["users"][acct] = u
+    _save(AFFINITY, a)
+    return {acct: u}
 
 
 def upload(path, name=None, folder_id=None, sensitive=False, comment=None):
@@ -145,12 +237,15 @@ def main():
                                            choices=["public", "home", "followers", "specified"])
     n.add_argument("--reply"); n.add_argument("--renote"); n.add_argument("--file", action="append", default=[],
                                                                           help="local path or drive file id")
+    n.add_argument("--force", action="store_true", help="allow a second reply to the same note")
     n.add_argument("--to", action="append", default=[], help="@user for visibility=specified")
     n.add_argument("--local-only", action="store_true")
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
-    t = s.add_parser("tl", help="timeline"); t.add_argument("kind", nargs="?", default="home",
-                                                            choices=["home", "local", "hybrid", "global"])
+    r.add_argument("--force", action="store_true", help="skip repeat-emoji and per-user cooldown checks")
+    af = s.add_parser("aff", help="read or adjust affinity")
+    af.add_argument("acct"); af.add_argument("delta", type=int, nargs="?"); af.add_argument("--note")
+    t = s.add_parser("tl", help="home timeline"); t.add_argument("kind", nargs="?", default="home", choices=["home"])
     t.add_argument("-n", type=int, default=20)
     nt = s.add_parser("notifs"); nt.add_argument("-n", type=int, default=20)
     us = s.add_parser("user", help="show user + recent notes"); us.add_argument("acct"); us.add_argument("-n", type=int, default=10)
@@ -170,7 +265,16 @@ def main():
     pr.add_argument("--field", action="append", default=[], help="name=value (repeatable, replaces all fields)")
     pr.add_argument("--bot", choices=["true", "false"])
     pr.add_argument("--pin", help="note id to pin")
-    o = p.parse_args()
+    o, extra = p.parse_known_args()
+    if o.cmd == "aff" and o.delta is None and len(extra) == 1:
+        try:
+            o.delta = int(extra[0])
+        except ValueError:
+            pass
+        else:
+            extra = []
+    if extra:
+        p.error("unrecognized arguments: " + " ".join(extra))
 
     def fid(x):
         return upload(x)["id"] if os.path.exists(x) else x
@@ -191,6 +295,8 @@ def main():
             prm["text"] = sys.stdin.read() if o.text == "-" else o.text
         if o.cw: prm["cw"] = o.cw
         if o.reply:
+            if o.reply in ledger()["replied"] and not o.force:
+                sys.exit(f"refused: already replied to {o.reply}; use --force to reply again")
             prm["replyId"] = o.reply
             author = api("notes/show", {"noteId": o.reply})["user"]
             if prm.get("text") is not None:
@@ -200,12 +306,26 @@ def main():
         if o.to: prm["visibleUserIds"] = [resolve_user(x)["id"] for x in o.to]
         if o.local_only: prm["localOnly"] = True
         res = api("notes/create", prm)["createdNote"]
+        if o.reply:
+            lg = ledger()
+            lg["replied"] = (lg["replied"] + [o.reply])[-1000:]
+            _save(LEDGER, lg)
         if not o.raw:
             res = {"id": res["id"], "url": f"{HOST}/notes/{res['id']}"}
     elif o.cmd == "delete":
         res = api("notes/delete", {"noteId": o.note_id}) or {"ok": True}
     elif o.cmd == "react":
+        note = api("notes/show", {"noteId": o.note_id})
+        check_reaction(note, o.reaction, o.force)
         res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
+        lg = ledger()
+        lg["reactions"] = (lg["reactions"] + [{"t": time.time(), "emoji": o.reaction, "user": note["user"]["id"],
+                                               "note": o.note_id}])[-200:]
+        _save(LEDGER, lg)
+    elif o.cmd == "aff":
+        if o.delta is None and o.note is not None:
+            af.error("--note requires a delta")
+        res = bump_affinity(o.acct, o.delta, o.note)
     elif o.cmd == "emoji":
         es = [e for e in emojis(0 if o.refresh else 6 * 3600) if o.nsfw or not is_nsfw(e)]
         if o.categories:
@@ -225,9 +345,7 @@ def main():
             print(f"({len(es)} matches)", file=sys.stderr)
             return
     elif o.cmd == "tl":
-        ep = {"home": "notes/timeline", "local": "notes/local-timeline", "hybrid": "notes/hybrid-timeline",
-              "global": "notes/global-timeline"}[o.kind]
-        res = api(ep, {"limit": o.n})
+        res = api("notes/timeline", {"limit": o.n})
     elif o.cmd == "notifs":
         res = api("i/notifications", {"limit": o.n})
         if not o.raw:
