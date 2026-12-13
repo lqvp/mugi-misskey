@@ -25,7 +25,7 @@ cp social/PLAYBOOK.md <MEMORY>/files/misskey-social/
 for f in affinity state wander; do cp social/$f.example.json <MEMORY>/files/misskey-social/$f.json; done
 ```
 
-`PLAYBOOK.md` の `@owner` は運用者の acct に、口調の節は Bot の人格に合わせて書き換えます。配置したら `memory_sync` で保存します。
+`PLAYBOOK.md` の `@owner` と `<OWNER_USER_ID>` を運用者のアカウントとローカルユーザー ID に置き換え、CLI の実行環境でも同じ値を `MISSKEY_OWNER_ACCOUNT` と `MISSKEY_OWNER_ID` に設定します。口調は Bot の人格に合わせます。`ledger.json` は返信やリアクションの実行時に作られます。配置したら `memory_sync` で保存します。
 
 次のコマンドで動作を確かめます。
 
@@ -64,7 +64,7 @@ Misskey の「設定 → Webhook」で作成します。
 
 - URL: リレーの URL（`https://<worker>.<subdomain>.workers.dev`）
 - シークレット: 手順 3 の値
-- イベント: メンション、返信、フォローした、フォローされた
+- イベント: メンション、返信、引用（対応している場合）、フォローされた
 
 ## 7. リアクションの監視を始める
 
@@ -83,7 +83,7 @@ curl -sS https://<worker>/stream/status
 
 [automations/README.md](../automations/README.md) の「2. 通知チェック」と「3. TL 巡回」を作ります。
 
-TL 巡回には、Preflight check（スクリプト）として [automations/preflight/wander_random.py](../automations/preflight/wander_random.py) を付けます。これがないと、5 分ごとに毎回巡回してしまいます。Automation を作る前に、Devin の Preflight テスト（`script_check_test`）で、スロットの時刻は run、それ以外は skip になることを確かめます。
+TL 巡回の Preflight check には [automations/preflight/wander_check.py](../automations/preflight/wander_check.py) を設定します。Devin の Preflight テスト（`script_check_test`）で、実行する回に `timeline: home` と行動の上限が渡ることを確かめます。前回から 55 分未満か、当日すでに 10 回巡回した場合はスキップします。
 
 ## 9. 確認する
 

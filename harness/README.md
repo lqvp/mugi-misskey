@@ -16,6 +16,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | --- | --- |
 | `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example.com`） |
 | `MISSKEY_TOKEN` | アクセストークン（`MISSKEY_MUGI_TOKEN` があればそちらを優先） |
+| `MISSKEY_OWNER_ID` | 運用者のローカルユーザー ID（リアクション間隔の例外判定に使う） |
+| `MISSKEY_OWNER_ACCOUNT` | 運用者のアカウント（既定はダミーの `@owner`。好感度を 100 に固定する） |
 
 | コマンド | 内容 |
 | --- | --- |
@@ -23,7 +25,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
 | `delete ID` / `react ID 👍` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`） |
 | `emoji [語...] [--category カテゴリ] [--random K] [--categories] [-n 40]` | カスタム絵文字の検索（名前・別名・カテゴリの部分一致。一覧は `~/.cache` に6時間キャッシュ。センシティブは `--nsfw` を付けない限り除外） |
-| `tl [home\|local\|hybrid\|global] [-n 20]` | タイムライン |
+| `aff @alice 3 [--note 一行メモ]` | 好感度を更新 |
+| `tl [home] [-n 20]` | ホームタイムラインのみ |
 | `notifs [-n 20]` | 通知 |
 | `user @alice [-n 10]` | ユーザー情報と最近の投稿 |
 | `follow @alice` / `unfollow @alice` | フォロー |
@@ -32,6 +35,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `api エンドポイント '{"json":1}'` | 任意の API を呼ぶ（`@file.json` も可） |
 
 `--raw` を付けると生の JSON を出します。API の一覧は各インスタンスの `/api-doc` にあります。
+
+巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は、同じ相手に何度も反応しないよう、履歴を `ledger.json` に記録します。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
 
 ## 注意
 
