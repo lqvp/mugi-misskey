@@ -39,8 +39,8 @@ Devin の Bot「むぎ」が自分の Misskey アカウント（misskey.vip の 
 2. ヘッダーを付け替えます。 Misskey はシークレットを `X-Misskey-Hook-Secret` で送りますが、Devin は `X-Webhook-Secret` しか受け付けません。Worker はヘッダー名を付け替えるだけで、シークレットの値は自分では持ちません。値が違えば Devin が 401 を返します。
 3. Preflight スクリプトがイベントの種類と行動した人を判定します。bot フラグの付いたアカウントや Bot 自身からのイベントでは、セッションを起こしません。
 4. Bot 本体に届けます。 通ったイベントは `message_session`（`target_bot_id` 指定、`auto_create: false`）で Bot の会話に届きます。毎回新しいセッションを作るのではなく、記憶と人格を持った Bot 本体が受け取ります。応答に使うモデルは Bot に設定したエージェントモードのモデルです。このリポジトリではモデル名を決めていません。
-5. Bot は `PLAYBOOK.md` と好感度を参照し、`mk.py` で返信やリアクションなどを行います。通知に対応したら、カーソル（`state.json`）を進めてメモリを同期します。
-6. 「通知チェック」は 6 時間ごとに Webhook で漏れた通知を確認します。「TL 巡回」は毎時の候補から抽選し、前回から 55 分以上、1 日 10 回までに限ります。巡回しても何もしない回があります。
+5. Bot は `PLAYBOOK.md` と好感度を参照し、メンション・返信・引用を受け取ったらまず `mk.py ack` で即リアクションを返したうえで、返信やリアクションなどを行います。通知に対応したら、カーソル（`state.json`）を進めてメモリを同期します。
+6. 「通知チェック」は 6 時間ごとに Webhook で漏れた通知を確認します。「TL 巡回」は毎時の候補から抽選し、前回から 55 分以上、1 日 10 回までに限ります。巡回時には `mk.py check-replies` で 24 時間反応のないリプライも確認します。巡回しても何もしない回があります。
 7. 重い作業は子セッションに任せます。 調査やコード変更のような大きな仕事は、Bot が子セッションに切り出します（このリポジトリ自体もその流れで作りました）。Misskey での日常のやり取りは Bot 本体だけで完結します。
 
 ## ディレクトリ
@@ -70,4 +70,5 @@ cd relay && node --test test/
 
 - [ADR 0001: Webhook と streaming をリレー経由で Devin Automation に流す](docs/adr/0001-relay-and-streaming.md)
 - [ADR 0003: ホーム限定の巡回と起動前の判定](docs/adr/0003-home-timeline-and-preflight.md)
+- [ADR 0004: 好感度の未反応チェックと受信時の即リアクション](docs/adr/0004-affinity-tracking-and-ack.md)
 - [Misskey の運用知識](docs/knowledge/misskey.md)

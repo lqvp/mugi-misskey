@@ -24,8 +24,10 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `me` | 自分のプロフィール |
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
 | `delete ID` / `react ID 👍` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`） |
+| `ack ID [絵文字]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
 | `emoji [語...] [--category カテゴリ] [--random K] [--categories] [-n 40]` | カスタム絵文字の検索（名前・別名・カテゴリの部分一致。一覧は `~/.cache` に6時間キャッシュ。センシティブは `--nsfw` を付けない限り除外） |
-| `aff @alice [増減] [--note 一行メモ]` | 増減を省くと現在の好感度を表示し、指定すると更新 |
+| `aff @alice [増減 \| --set 値] [--note 一行メモ]` | 引数を省くと現在の好感度を表示。増減または `--set` で更新 |
+| `check-replies [--hours 24]` | 24 時間以上反応のない自分からのリプライを確認し、未反応なら好感度を -2 |
 | `tl [home] [-n 20]` | ホームタイムラインのみ |
 | `notifs [-n 20]` | 通知 |
 | `user @alice [-n 10]` | ユーザー情報と最近の投稿 |
@@ -36,7 +38,7 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 
 `--raw` を付けると生の JSON を出します。API の一覧は各インスタンスの `/api-doc` にあります。
 
-巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は、同じ相手に何度も反応しないよう、履歴を `ledger.json` に記録します。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
+巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は重複や連投を防ぐため履歴を `ledger.json` に記録し、`note --reply` は運用者以外への返信を `pending_replies` にも残します。`ack` は受信直後の応答確認用で、`ledger.json` には記録しません。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
 
 ## 注意
 
