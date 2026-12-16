@@ -292,6 +292,9 @@ def main():
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
     r.add_argument("--force", action="store_true", help="skip repeat-emoji and per-user cooldown checks")
+    r.add_argument("--keep-ack", action="store_true", help="keep existing 👀 ack reaction instead of replacing it")
+    ur = s.add_parser("unreact", help="remove a reaction from a note")
+    ur.add_argument("note_id"); ur.add_argument("reaction", nargs="?")
     ak = s.add_parser("ack", help="immediately acknowledge a received mention/reply with a reaction")
     ak.add_argument("note_id"); ak.add_argument("reaction", nargs="?", default="👀")
     af = s.add_parser("aff", help="read or adjust affinity")
@@ -380,11 +383,19 @@ def main():
     elif o.cmd == "react":
         note = api("notes/show", {"noteId": o.note_id})
         check_reaction(note, o.reaction, o.force)
+        mine = note.get("myReactions") or ([note["myReaction"]] if note.get("myReaction") else [])
+        if not o.keep_ack and o.reaction != "👀" and "👀" in mine:
+            api("notes/reactions/delete", {"noteId": o.note_id, "reaction": "👀"})
         res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
         lg = ledger()
         lg["reactions"] = (lg["reactions"] + [{"t": time.time(), "emoji": o.reaction, "user": note["user"]["id"],
                                                "note": o.note_id}])[-200:]
         _save(LEDGER, lg)
+    elif o.cmd == "unreact":
+        prm = {"noteId": o.note_id}
+        if o.reaction:
+            prm["reaction"] = o.reaction
+        res = api("notes/reactions/delete", prm) or {"ok": True}
     elif o.cmd == "ack":
         res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
     elif o.cmd == "aff":

@@ -23,7 +23,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | --- | --- |
 | `me` | 自分のプロフィール |
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
-| `delete ID` / `react ID 👍` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`） |
+| `delete ID` / `react ID 👍 [--keep-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` があれば自動で外してから差し替える） |
+| `unreact ID [絵文字]` | リアクションの削除 |
 | `ack ID [絵文字]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
 | `emoji [語...] [--category カテゴリ] [--random K] [--categories] [-n 40]` | カスタム絵文字の検索（名前・別名・カテゴリの部分一致。一覧は `~/.cache` に6時間キャッシュ。センシティブは `--nsfw` を付けない限り除外） |
 | `aff @alice [増減 \| --set 値] [--note 一行メモ]` | 引数を省くと現在の好感度を表示。増減または `--set` で更新 |

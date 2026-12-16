@@ -236,6 +236,46 @@ class SocialGuards(unittest.TestCase):
         ])
         save.assert_not_called()
 
+    def test_react_replaces_existing_ack_unless_keep_ack(self):
+        note_multi = {"user": {"id": "u1", "host": None}, "myReactions": ["👀"]}
+        note_single = {"user": {"id": "u1", "host": None}, "myReaction": "👀"}
+        empty_lg = {"replied": [], "reactions": [], "pending_replies": []}
+
+        for label, note_obj, extra_args, expect_delete in (
+            ("multi-reaction removes ack", note_multi, [], True),
+            ("single-reaction removes ack", note_single, [], True),
+            ("keep-ack preserves ack", note_multi, ["--keep-ack"], False),
+        ):
+            with self.subTest(label=label):
+                calls = []
+
+                def fake_api(endpoint, params=None, auth=True):
+                    calls.append((endpoint, params))
+                    return note_obj if endpoint == "notes/show" else None
+
+                with patch.object(mk, "api", side_effect=fake_api), \
+                     patch.object(mk, "ledger", return_value=dict(empty_lg)), \
+                     patch.object(mk, "_save"), \
+                     patch("sys.argv", ["mk.py", "react", "note-1", "👍", *extra_args]), \
+                     patch("sys.stdout", new_callable=io.StringIO):
+                    mk.main()
+                expected = [("notes/show", {"noteId": "note-1"})]
+                if expect_delete:
+                    expected.append(("notes/reactions/delete", {"noteId": "note-1", "reaction": "👀"}))
+                expected.append(("notes/reactions/create", {"noteId": "note-1", "reaction": "👍"}))
+                self.assertEqual(calls, expected)
+
+    def test_unreact_deletes_reaction_with_or_without_emoji(self):
+        with patch.object(mk, "api", return_value=None) as api, patch("sys.stdout", new_callable=io.StringIO):
+            with patch("sys.argv", ["mk.py", "unreact", "note-1"]):
+                mk.main()
+            with patch("sys.argv", ["mk.py", "unreact", "note-2", "👀"]):
+                mk.main()
+        self.assertEqual([c.args for c in api.call_args_list], [
+            ("notes/reactions/delete", {"noteId": "note-1"}),
+            ("notes/reactions/delete", {"noteId": "note-2", "reaction": "👀"}),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
