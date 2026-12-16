@@ -121,18 +121,21 @@ class SocialGuards(unittest.TestCase):
 
     def test_affinity_is_clamped_and_owner_is_pinned(self):
         with patch.object(mk, "_load", return_value={"users": {}}), patch.object(mk, "_save"):
-            self.assertEqual(mk.bump_affinity("@alice", 101)["@alice"]["score"], 100)
-            self.assertEqual(mk.bump_affinity(mk.MASTER_ACCOUNT, -5)[mk.MASTER_ACCOUNT]["score"], 100)
+            with patch.object(mk, "resolve_pending_replies") as resolve:
+                self.assertEqual(mk.bump_affinity("@alice", 101)["@alice"]["score"], 100)
+                self.assertEqual(mk.bump_affinity("@alice", set_score=-150)["@alice"]["score"], -100)
+                self.assertEqual(mk.bump_affinity(mk.MASTER_ACCOUNT, -5)[mk.MASTER_ACCOUNT]["score"], 100)
+                self.assertEqual(mk.bump_affinity(mk.MASTER_ACCOUNT, set_score=0)[mk.MASTER_ACCOUNT]["score"], 100)
+                resolve.assert_called_once_with("@alice")
 
-    def test_read_affinity_applies_idle_weeks_without_writing(self):
+    def test_read_affinity_does_not_decay_or_write(self):
         entry = {"score": -2, "notes": "", "last": "2026-01-01T00:00:00Z"}
         with patch.object(mk, "_load", return_value={"users": {"@alice": entry}}), patch.object(mk, "_save") as save:
             with patch.object(mk, "datetime", wraps=mk.datetime) as clock:
                 clock.now.return_value = mk.datetime.fromisoformat("2026-01-15T00:00:00+00:00")
                 with patch("sys.argv", ["mk.py", "aff", "@alice"]), patch("sys.stdout", new_callable=io.StringIO) as out:
                     mk.main()
-                self.assertEqual(json.loads(out.getvalue())["@alice"], {**entry, "score": 0})
-                self.assertEqual(entry["score"], -2)
+                self.assertEqual(json.loads(out.getvalue())["@alice"], entry)
                 save.assert_not_called()
 
     def test_affinity_accepts_negative_delta_after_note(self):
@@ -140,7 +143,98 @@ class SocialGuards(unittest.TestCase):
         with patch("sys.argv", args), patch.object(mk, "bump_affinity", return_value={}) as bump:
             with patch("sys.stdout", new_callable=io.StringIO):
                 mk.main()
-            bump.assert_called_once_with("@alice", -3, "friendly conversation")
+            bump.assert_called_once_with("@alice", -3, "friendly conversation", set_score=None)
+
+    def test_affinity_set_score_and_conflict_validation(self):
+        with patch("sys.argv", ["mk.py", "aff", "@alice", "--set", "40", "--note", "owner override"]), \
+             patch.object(mk, "bump_affinity", return_value={}) as bump, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            mk.main()
+            bump.assert_called_once_with("@alice", None, "owner override", set_score=40)
+        for bad_args in (
+            ["mk.py", "aff", "@alice", "5", "--set", "40"],
+            ["mk.py", "aff", "@alice", "--note", "only note"],
+        ):
+            with self.subTest(args=bad_args), patch("sys.argv", bad_args), patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as err:
+                    mk.main()
+                self.assertEqual(err.exception.code, 2)
+
+    def test_reply_tracks_pending_replies_for_non_owner(self):
+        lg = {"replied": [], "reactions": [], "pending_replies": []}
+
+        def fake_api(endpoint, params=None, auth=True):
+            if endpoint == "notes/show":
+                return {"user": {"username": "alice", "host": None}}
+            if endpoint == "i":
+                return {"username": "examplebot"}
+            if endpoint == "notes/create":
+                return {"createdNote": {"id": "reply-1"}}
+            raise AssertionError(f"unexpected endpoint: {endpoint}")
+
+        with patch.object(mk, "ledger", return_value=lg), patch.object(mk, "_save") as save, \
+             patch.object(mk, "api", side_effect=fake_api), patch.object(mk.time, "time", return_value=1_000.0), \
+             patch("sys.argv", ["mk.py", "note", "hi", "--reply", "orig-1"]), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            mk.main()
+        self.assertEqual(lg["replied"], ["orig-1"])
+        self.assertEqual(lg["pending_replies"], [{"note_id": "reply-1", "acct": "@alice", "t": 1_000.0, "resolved": False}])
+        save.assert_called_once_with(mk.LEDGER, lg)
+
+    def test_check_pending_replies_handles_responded_ignored_missing_and_recent(self):
+        now = 200_000.0
+        old = now - 25 * 3600
+        recent = now - 2 * 3600
+        lg = {
+            "replied": [],
+            "reactions": [],
+            "pending_replies": [
+                {"note_id": "n-recent", "acct": "@bob", "t": recent, "resolved": False},
+                {"note_id": "n-owner", "acct": mk.MASTER_ACCOUNT, "t": old, "resolved": False},
+                {"note_id": "n-resp", "acct": "@carol", "t": old, "resolved": False},
+                {"note_id": "n-ign", "acct": "@dave", "t": old, "resolved": False},
+                {"note_id": "n-miss", "acct": "@eve", "t": old, "resolved": False},
+            ],
+        }
+
+        def fake_api(endpoint, params=None, auth=True):
+            self.assertEqual(endpoint, "notes/show")
+            nid = params["noteId"]
+            if nid == "n-resp":
+                return {"reactionCount": 1, "repliesCount": 0}
+            if nid == "n-ign":
+                return {"reactionCount": 0, "repliesCount": 0}
+            if nid == "n-miss":
+                raise SystemExit("HTTP 404")
+            raise AssertionError(f"unexpected noteId: {nid}")
+
+        with patch.object(mk, "ledger", return_value=lg), patch.object(mk, "_save") as save, \
+             patch.object(mk, "api", side_effect=fake_api), patch.object(mk.time, "time", return_value=now), \
+             patch.object(mk, "bump_affinity") as bump:
+            res = mk.check_pending_replies(hours=24, penalty=-2)
+        self.assertEqual(res, [
+            {"note_id": "n-resp", "acct": "@carol", "status": "responded"},
+            {"note_id": "n-ign", "acct": "@dave", "status": "ignored", "delta": -2},
+            {"note_id": "n-miss", "acct": "@eve", "status": "missing"},
+        ])
+        bump.assert_called_once_with("@dave", -2, note="リプライに24時間反応なし")
+        self.assertFalse(lg["pending_replies"][0]["resolved"])
+        self.assertTrue(all(x["resolved"] for x in lg["pending_replies"][1:]))
+        self.assertTrue(lg["pending_replies"][3]["ignored"])
+        save.assert_called_once_with(mk.LEDGER, lg)
+
+    def test_ack_sends_reaction_without_ledger_guards(self):
+        with patch.object(mk, "api", return_value=None) as api, patch.object(mk, "_save") as save, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            with patch("sys.argv", ["mk.py", "ack", "note-1"]):
+                mk.main()
+            with patch("sys.argv", ["mk.py", "ack", "note-2", ":arigato:"]):
+                mk.main()
+        self.assertEqual([c.args for c in api.call_args_list], [
+            ("notes/reactions/create", {"noteId": "note-1", "reaction": "👀"}),
+            ("notes/reactions/create", {"noteId": "note-2", "reaction": ":arigato:"}),
+        ])
+        save.assert_not_called()
 
 
 if __name__ == "__main__":

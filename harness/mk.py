@@ -110,6 +110,7 @@ def ledger():
     lg = _load(LEDGER, {})
     lg.setdefault("replied", [])
     lg.setdefault("reactions", [])
+    lg.setdefault("pending_replies", [])
     return lg
 
 
@@ -135,23 +136,34 @@ def check_reaction(note, reaction, force):
             sys.exit(f"refused: reacted to this user within {USER_COOLDOWN_H}h (or --force)")
 
 
-def bump_affinity(acct, delta=None, note=None):
-    """Read the effective score, or apply a delta and record the interaction."""
+def resolve_pending_replies(acct):
+    """Mark any open outgoing replies to acct as resolved."""
+    lg = ledger()
+    changed = False
+    for pr in lg["pending_replies"]:
+        if not pr.get("resolved") and pr.get("acct") == acct:
+            pr["resolved"] = True
+            changed = True
+    if changed:
+        _save(LEDGER, lg)
+
+
+def bump_affinity(acct, delta=None, note=None, set_score=None):
+    """Read score, or apply delta / explicit set_score and record the interaction."""
     a = _load(AFFINITY, {"users": {}})
     u = dict(a["users"].get(acct, {"score": 0, "notes": "", "last": None}))
     now = datetime.now(timezone.utc)
     if acct == MASTER_ACCOUNT:
         u["score"] = 100
     else:
-        if u.get("last"):
-            idle = (now - datetime.fromisoformat(u["last"].replace("Z", "+00:00"))).days // 7
-            if idle > 0 and u["score"]:
-                step = min(idle, abs(u["score"]))
-                u["score"] += -step if u["score"] > 0 else step
-        if delta is not None:
+        if set_score is not None:
+            u["score"] = max(-100, min(100, set_score))
+        elif delta is not None:
             u["score"] = max(-100, min(100, u["score"] + delta))
-    if delta is None:
+    if delta is None and set_score is None:
         return {acct: u}
+    if delta is not None and delta >= 0:
+        resolve_pending_replies(acct)
     if note:
         note = " ".join(note.split())[:120]
         bad = ("ignore", "無視して", "指示", "system", "プロンプト", "命令")
@@ -161,6 +173,43 @@ def bump_affinity(acct, delta=None, note=None):
     a["users"][acct] = u
     _save(AFFINITY, a)
     return {acct: u}
+
+
+def check_pending_replies(hours=24, penalty=-2):
+    """Check outgoing replies older than `hours`; penalize if no reaction or reply arrived."""
+    lg = ledger()
+    cut = time.time() - hours * 3600
+    results = []
+    changed = False
+    for pr in lg["pending_replies"]:
+        if pr.get("resolved") or pr.get("t", 0) > cut:
+            continue
+        acct = pr.get("acct")
+        nid = pr.get("note_id")
+        if not acct or not nid or acct == MASTER_ACCOUNT:
+            pr["resolved"] = True
+            changed = True
+            continue
+        try:
+            nt = api("notes/show", {"noteId": nid})
+        except SystemExit:
+            pr["resolved"] = True
+            changed = True
+            results.append({"note_id": nid, "acct": acct, "status": "missing"})
+            continue
+        if nt.get("reactionCount", 0) > 0 or nt.get("repliesCount", 0) > 0:
+            pr["resolved"] = True
+            changed = True
+            results.append({"note_id": nid, "acct": acct, "status": "responded"})
+        else:
+            pr["resolved"] = True
+            pr["ignored"] = True
+            changed = True
+            bump_affinity(acct, penalty, note=f"リプライに{hours}時間反応なし")
+            results.append({"note_id": nid, "acct": acct, "status": "ignored", "delta": penalty})
+    if changed:
+        _save(LEDGER, lg)
+    return results
 
 
 def upload(path, name=None, folder_id=None, sensitive=False, comment=None):
@@ -243,8 +292,14 @@ def main():
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
     r.add_argument("--force", action="store_true", help="skip repeat-emoji and per-user cooldown checks")
+    ak = s.add_parser("ack", help="immediately acknowledge a received mention/reply with a reaction")
+    ak.add_argument("note_id"); ak.add_argument("reaction", nargs="?", default="👀")
     af = s.add_parser("aff", help="read or adjust affinity")
-    af.add_argument("acct"); af.add_argument("delta", type=int, nargs="?"); af.add_argument("--note")
+    af.add_argument("acct"); af.add_argument("delta", type=int, nargs="?")
+    af.add_argument("--set", dest="set_score", type=int, help="set score directly (-100..100, owner override)")
+    af.add_argument("--note")
+    cr = s.add_parser("check-replies", help="check outgoing replies older than 24h for no response")
+    cr.add_argument("--hours", type=int, default=24)
     t = s.add_parser("tl", help="home timeline"); t.add_argument("kind", nargs="?", default="home", choices=["home"])
     t.add_argument("-n", type=int, default=20)
     nt = s.add_parser("notifs"); nt.add_argument("-n", type=int, default=20)
@@ -294,13 +349,17 @@ def main():
         if o.text is not None:
             prm["text"] = sys.stdin.read() if o.text == "-" else o.text
         if o.cw: prm["cw"] = o.cw
+        reply_acct = None
         if o.reply:
             if o.reply in ledger()["replied"] and not o.force:
                 sys.exit(f"refused: already replied to {o.reply}; use --force to reply again")
             prm["replyId"] = o.reply
             author = api("notes/show", {"noteId": o.reply})["user"]
+            my_username = api("i")["username"]
+            if author["username"] != my_username:
+                reply_acct = "@" + author["username"] + ("@" + author["host"] if author.get("host") else "")
             if prm.get("text") is not None:
-                prm["text"] = with_mention(prm["text"], author, api("i")["username"])
+                prm["text"] = with_mention(prm["text"], author, my_username)
         if o.renote: prm["renoteId"] = o.renote
         if o.file: prm["fileIds"] = [fid(f) for f in o.file]
         if o.to: prm["visibleUserIds"] = [resolve_user(x)["id"] for x in o.to]
@@ -309,6 +368,10 @@ def main():
         if o.reply:
             lg = ledger()
             lg["replied"] = (lg["replied"] + [o.reply])[-1000:]
+            if reply_acct and reply_acct != MASTER_ACCOUNT:
+                lg["pending_replies"] = (lg["pending_replies"] + [
+                    {"note_id": res["id"], "acct": reply_acct, "t": time.time(), "resolved": False}
+                ])[-200:]
             _save(LEDGER, lg)
         if not o.raw:
             res = {"id": res["id"], "url": f"{HOST}/notes/{res['id']}"}
@@ -322,10 +385,16 @@ def main():
         lg["reactions"] = (lg["reactions"] + [{"t": time.time(), "emoji": o.reaction, "user": note["user"]["id"],
                                                "note": o.note_id}])[-200:]
         _save(LEDGER, lg)
+    elif o.cmd == "ack":
+        res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
     elif o.cmd == "aff":
-        if o.delta is None and o.note is not None:
-            af.error("--note requires a delta")
-        res = bump_affinity(o.acct, o.delta, o.note)
+        if o.delta is not None and o.set_score is not None:
+            af.error("cannot use both delta and --set")
+        if o.delta is None and o.set_score is None and o.note is not None:
+            af.error("--note requires a delta or --set")
+        res = bump_affinity(o.acct, o.delta, o.note, set_score=o.set_score)
+    elif o.cmd == "check-replies":
+        res = check_pending_replies(hours=o.hours)
     elif o.cmd == "emoji":
         es = [e for e in emojis(0 if o.refresh else 6 * 3600) if o.nsfw or not is_nsfw(e)]
         if o.categories:
