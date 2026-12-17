@@ -91,6 +91,17 @@ def is_master(user):
     return user.get("id") == MASTER_ID and user.get("host") is None
 
 
+def user_relation(user_id):
+    rel = api("users/relation", {"userId": user_id})
+    if isinstance(rel, list):
+        return rel[0] if rel else {}
+    return rel
+
+
+def is_mutual(rel):
+    return bool(rel.get("isFollowing")) and bool(rel.get("isFollowed"))
+
+
 def _load(path, default):
     try:
         with open(path, encoding="utf-8") as f:
@@ -286,7 +297,7 @@ def main():
                                            choices=["public", "home", "followers", "specified"])
     n.add_argument("--reply"); n.add_argument("--renote"); n.add_argument("--file", action="append", default=[],
                                                                           help="local path or drive file id")
-    n.add_argument("--force", action="store_true", help="allow a second reply to the same note")
+    n.add_argument("--force", action="store_true", help="skip duplicate reply and mutual-follow checks")
     n.add_argument("--to", action="append", default=[], help="@user for visibility=specified")
     n.add_argument("--local-only", action="store_true")
     s.add_parser("delete").add_argument("note_id")
@@ -297,6 +308,9 @@ def main():
     ur.add_argument("note_id"); ur.add_argument("reaction", nargs="?")
     ak = s.add_parser("ack", help="immediately acknowledge a received mention/reply with a reaction")
     ak.add_argument("note_id"); ak.add_argument("reaction", nargs="?", default="👀")
+    ak.add_argument("--force", action="store_true", help="skip mutual-follow check")
+    rl = s.add_parser("relation", help="check follow/mutual status for @acct or user ID")
+    rl.add_argument("target")
     af = s.add_parser("aff", help="read or adjust affinity")
     af.add_argument("acct"); af.add_argument("delta", type=int, nargs="?")
     af.add_argument("--set", dest="set_score", type=int, help="set score directly (-100..100, owner override)")
@@ -358,6 +372,8 @@ def main():
                 sys.exit(f"refused: already replied to {o.reply}; use --force to reply again")
             prm["replyId"] = o.reply
             author = api("notes/show", {"noteId": o.reply})["user"]
+            if not o.force and not is_master(author) and not is_mutual(user_relation(author["id"])):
+                sys.exit("refused: reply target is not a mutual follow (use --force to override)")
             my_username = api("i")["username"]
             if author["username"] != my_username:
                 reply_acct = "@" + author["username"] + ("@" + author["host"] if author.get("host") else "")
@@ -397,7 +413,19 @@ def main():
             prm["reaction"] = o.reaction
         res = api("notes/reactions/delete", prm) or {"ok": True}
     elif o.cmd == "ack":
+        author = api("notes/show", {"noteId": o.note_id})["user"]
+        if not o.force and not is_master(author) and not is_mutual(user_relation(author["id"])):
+            sys.exit("refused: sender is not a mutual follow (use --force to override)")
         res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
+    elif o.cmd == "relation":
+        uid = resolve_user(o.target)["id"] if o.target.startswith("@") else o.target
+        rel = user_relation(uid)
+        res = rel if o.raw else {
+            "id": rel.get("id", uid),
+            "isFollowing": bool(rel.get("isFollowing")),
+            "isFollowed": bool(rel.get("isFollowed")),
+            "isMutual": is_mutual(rel),
+        }
     elif o.cmd == "aff":
         if o.delta is not None and o.set_score is not None:
             af.error("cannot use both delta and --set")

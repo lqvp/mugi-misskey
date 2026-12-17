@@ -16,7 +16,7 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | --- | --- |
 | `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example.com`） |
 | `MISSKEY_TOKEN` | アクセストークン（`MISSKEY_MUGI_TOKEN` があればそちらを優先） |
-| `MISSKEY_OWNER_ID` | 運用者のローカルユーザー ID（リアクション間隔の例外判定に使う） |
+| `MISSKEY_OWNER_ID` | 運用者のローカルユーザー ID（相互フォローとリアクション間隔の例外判定に使う） |
 | `MISSKEY_OWNER_ACCOUNT` | 運用者のアカウント（既定はダミーの `@owner`。好感度を 100 に固定する） |
 
 | コマンド | 内容 |
@@ -25,7 +25,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
 | `delete ID` / `react ID 👍 [--keep-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` があれば自動で外してから差し替える） |
 | `unreact ID [絵文字]` | リアクションの削除 |
-| `ack ID [絵文字]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
+| `ack ID [絵文字] [--force]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
+| `relation @alice` / `relation USER_ID` | 相手とのフォロー関係。自分がフォローしていれば `isFollowing`、相手にフォローされていれば `isFollowed`、両方なら `isMutual` が `true` |
 | `emoji [語...] [--category カテゴリ] [--random K] [--categories] [-n 40]` | カスタム絵文字の検索（名前・別名・カテゴリの部分一致。一覧は `~/.cache` に6時間キャッシュ。センシティブは `--nsfw` を付けない限り除外） |
 | `aff @alice [増減 \| --set 値] [--note 一行メモ]` | 引数を省くと現在の好感度を表示。増減または `--set` で更新 |
 | `check-replies [--hours 24]` | 24 時間以上反応のない自分からのリプライを確認し、未反応なら好感度を -2 |
@@ -38,6 +39,8 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `api エンドポイント '{"json":1}'` | 任意の API を呼ぶ（`@file.json` も可） |
 
 `--raw` を付けると生の JSON を出します。API の一覧は各インスタンスの `/api-doc` にあります。
+
+`ack` と `note --reply` の対象は、運用者か相互フォローの相手に限ります。`--force` は相互フォローの確認を省き、`note --reply` では重複チェックも省きます。通常の通知処理では使いません。
 
 巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は重複や連投を防ぐため履歴を `ledger.json` に記録し、`note --reply` は運用者以外への返信を `pending_replies` にも残します。`ack` は受信直後の応答確認用で、`ledger.json` には記録しません。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
 

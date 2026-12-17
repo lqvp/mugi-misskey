@@ -165,7 +165,10 @@ class SocialGuards(unittest.TestCase):
 
         def fake_api(endpoint, params=None, auth=True):
             if endpoint == "notes/show":
-                return {"user": {"username": "alice", "host": None}}
+                return {"user": {"id": "user-1", "username": "alice", "host": None}}
+            if endpoint == "users/relation":
+                self.assertEqual(params, {"userId": "user-1"})
+                return [{"isFollowing": True, "isFollowed": True}]
             if endpoint == "i":
                 return {"username": "examplebot"}
             if endpoint == "notes/create":
@@ -224,17 +227,87 @@ class SocialGuards(unittest.TestCase):
         save.assert_called_once_with(mk.LEDGER, lg)
 
     def test_ack_sends_reaction_without_ledger_guards(self):
-        with patch.object(mk, "api", return_value=None) as api, patch.object(mk, "_save") as save, \
+        note = {"user": {"id": "user-1", "host": None}}
+        relation = {"isFollowing": True, "isFollowed": True}
+        with patch.object(mk, "api", side_effect=[note, relation, None] * 2) as api, \
+             patch.object(mk, "ledger") as ledger, patch.object(mk, "_save") as save, \
              patch("sys.stdout", new_callable=io.StringIO):
             with patch("sys.argv", ["mk.py", "ack", "note-1"]):
                 mk.main()
             with patch("sys.argv", ["mk.py", "ack", "note-2", ":arigato:"]):
                 mk.main()
         self.assertEqual([c.args for c in api.call_args_list], [
+            ("notes/show", {"noteId": "note-1"}),
+            ("users/relation", {"userId": "user-1"}),
             ("notes/reactions/create", {"noteId": "note-1", "reaction": "👀"}),
+            ("notes/show", {"noteId": "note-2"}),
+            ("users/relation", {"userId": "user-1"}),
             ("notes/reactions/create", {"noteId": "note-2", "reaction": ":arigato:"}),
         ])
+        ledger.assert_not_called()
         save.assert_not_called()
+
+    def test_ack_and_reply_refuse_without_mutual_follow(self):
+        note = {"user": {"id": "owner-id", "username": "owner", "host": "remote.example.com"}}
+        for args in (["ack", "note-1"], ["note", "hi", "--reply", "note-1"]):
+            for relation in ({"isFollowing": True}, [{"isFollowed": True}], [],
+                             SystemExit("HTTP 403")):
+                with self.subTest(command=args[0], relation=relation), \
+                     patch.object(mk, "MASTER_ID", "owner-id"), \
+                     patch.object(mk, "api", side_effect=[note, relation]) as api, \
+                     patch.object(mk, "ledger", return_value={"replied": []}), \
+                     patch.object(mk, "_save") as save, patch("sys.argv", ["mk.py", *args]):
+                    error = "HTTP 403" if isinstance(relation, SystemExit) else "not a mutual follow"
+                    with self.assertRaisesRegex(SystemExit, error):
+                        mk.main()
+                    self.assertEqual([c.args for c in api.call_args_list], [
+                        ("notes/show", {"noteId": "note-1"}),
+                        ("users/relation", {"userId": "owner-id"}),
+                    ])
+                    save.assert_not_called()
+
+    def test_ack_and_reply_bypass_relation_for_local_owner_or_force(self):
+        for force in (False, True):
+            note = {"user": {"id": "user-1" if force else "owner-id", "username": "alice", "host": None}}
+            for args, responses, write in (
+                (["ack", "note-1"], [None], ("notes/reactions/create", {"noteId": "note-1", "reaction": "👀"})),
+                (["note", "hi", "--reply", "note-1"], [{"username": "examplebot"}, {"createdNote": {"id": "reply-1"}}],
+                 ("notes/create", {"visibility": "public", "text": "@alice hi", "replyId": "note-1"})),
+            ):
+                lg = {"replied": ["note-1"] if force else [], "pending_replies": []}
+                with self.subTest(command=args[0], force=force), patch.object(mk, "MASTER_ID", "owner-id"), \
+                     patch.object(mk, "api", side_effect=[note, *responses]) as api, \
+                     patch.object(mk, "ledger", return_value=lg), patch.object(mk, "_save"), \
+                     patch("sys.stdout", new_callable=io.StringIO), \
+                     patch("sys.argv", ["mk.py", *args, *(["--force"] if force else [])]):
+                    mk.main()
+                    self.assertEqual(api.call_args.args, write)
+                    self.assertNotIn("users/relation", [c.args[0] for c in api.call_args_list])
+
+    def test_relation_accepts_user_id_and_defaults_missing_flags(self):
+        with patch.object(mk, "api", return_value=[]) as api, \
+             patch("sys.argv", ["mk.py", "relation", "user-1"]), \
+             patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            mk.main()
+        api.assert_called_once_with("users/relation", {"userId": "user-1"})
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "id": "user-1", "isFollowing": False, "isFollowed": False, "isMutual": False,
+        })
+
+    def test_relation_resolves_account_and_outputs_summary_or_raw_record(self):
+        relation = {"id": "user-1", "isFollowing": True, "isFollowed": True, "isBlocking": False}
+        for opts, expected in (([], {
+            "id": "user-1", "isFollowing": True, "isFollowed": True, "isMutual": True,
+        }), (["--raw"], relation)):
+            with self.subTest(opts=opts), patch.object(mk, "api", side_effect=[{"id": "user-1"}, [relation]]) as api, \
+                 patch("sys.argv", ["mk.py", *opts, "relation", "@alice@remote.example.com"]), \
+                 patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                mk.main()
+            self.assertEqual([c.args for c in api.call_args_list], [
+                ("users/show", {"username": "alice", "host": "remote.example.com"}),
+                ("users/relation", {"userId": "user-1"}),
+            ])
+            self.assertEqual(json.loads(stdout.getvalue()), expected)
 
     def test_react_replaces_existing_ack_unless_keep_ack(self):
         note_multi = {"user": {"id": "u1", "host": None}, "myReactions": ["👀"]}
