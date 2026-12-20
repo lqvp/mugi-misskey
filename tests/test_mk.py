@@ -403,6 +403,31 @@ class Robustness(unittest.TestCase):
             self.assertFalse(pathlib.Path(cache + ".tmp").exists())
 
 
+
+    def test_network_errors_are_retried_only_for_read_endpoints(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
+             patch.object(mk.time, "sleep"):
+            self.assertEqual(mk.api("notes/show", {"noteId": "n"}, auth=False), {})
+        self.assertEqual(open_.call_count, 2)
+
+        with patch.object(mk, "token", return_value="token"), \
+             patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("lost after create")) as open_, \
+             patch.object(mk.time, "sleep") as sleep:
+            with self.assertRaises(mk.ApiError):
+                mk.api("notes/create", {"text": "hello"})
+        self.assertEqual(open_.call_count, 1)
+        sleep.assert_not_called()
+
     def test_http_error_preserves_status_and_misskey_error_code(self):
         body = json.dumps({"error": {"code": "NO_SUCH_NOTE", "message": "No such note."}}).encode()
         err = mk.urllib.error.HTTPError("https://misskey.example.com/api/notes/show", 400, "Bad Request", None, io.BytesIO(body))
@@ -427,7 +452,7 @@ class Robustness(unittest.TestCase):
         req = mk.urllib.request.Request("https://misskey.example.com/api/x", data=b"{}")
         with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
              patch.object(mk.time, "sleep") as sleep:
-            self.assertEqual(mk._send(req), {})
+            self.assertEqual(mk._send(req, retry_network=True), {})
         self.assertEqual(open_.call_count, 2)
         sleep.assert_called_once_with(2)
 

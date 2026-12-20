@@ -24,7 +24,7 @@ class ApiError(SystemExit):
         self.error_code = error_code
 
 
-def _send(req, retries=3):
+def _send(req, retries=3, retry_network=False):
     for i in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -46,10 +46,16 @@ def _send(req, retries=3):
             raise ApiError(f"HTTP {e.code} {req.full_url}: {json.dumps(err, ensure_ascii=False)}",
                            status=e.code, error_code=error_code)
         except (urllib.error.URLError, TimeoutError) as e:
-            if i < retries - 1:
+            if retry_network and i < retries - 1:
                 time.sleep(2 ** (i + 1))
                 continue
             raise ApiError(f"network error {req.full_url}: {e}") from e
+
+
+READ_ENDPOINTS = {
+    "emojis", "i", "i/notifications", "notes/show", "notes/timeline",
+    "users/relation", "users/show", "users/notes",
+}
 
 
 def api(endpoint, params=None, auth=True):
@@ -65,7 +71,7 @@ def api(endpoint, params=None, auth=True):
         headers["Authorization"] = "Bearer " + token()
     req = urllib.request.Request(f"{HOST}/api/{endpoint}",
                                  data=json.dumps(data).encode(), headers=headers, method="POST")
-    return _send(req)
+    return _send(req, retry_network=endpoint in READ_ENDPOINTS)
 
 
 EMOJI_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "mugi-misskey-emojis.json")
