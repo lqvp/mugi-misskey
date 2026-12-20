@@ -35,7 +35,7 @@ Devin の Bot「むぎ」が自分の Misskey アカウント（misskey.vip の 
 
 ## 中の振り分け（どのイベントが、どこで、何に処理されるか）
 
-1. 入口は 2 本です。 メンション・リプライ・フォローは Misskey の Webhook で届きます。リアクションは Misskey が Webhook を送らないため、Durable Object が streaming API の `main` チャンネルにつなぎっぱなしにして拾います。どちらも同じ Devin Automation の Webhook URL に、同じ形の JSON で送ります。
+1. 入口は 2 本です。 メンション・リプライ・引用（`renote` イベント）・フォローは Misskey の Webhook で届きます。リアクションは Misskey が Webhook を送らないため、Durable Object が streaming API の `main` チャンネルにつなぎっぱなしにして拾います。どちらも同じ Devin Automation の Webhook URL に、同じ形の JSON で送ります。
 2. ヘッダーを付け替えます。 Misskey はシークレットを `X-Misskey-Hook-Secret` で送りますが、Devin は `X-Webhook-Secret` しか受け付けません。Worker はヘッダー名を付け替えるだけで、シークレットの値は自分では持ちません。値が違えば Devin が 401 を返します。
 3. Preflight スクリプトがイベントの種類と行動した人を判定します。bot フラグの付いたアカウントや Bot 自身からのイベントでは、セッションを起こしません。
 4. Bot 本体に届けます。 通ったイベントは `message_session`（`target_bot_id` 指定、`auto_create: false`）で Bot の会話に届きます。毎回新しいセッションを作るのではなく、記憶と人格を持った Bot 本体が受け取ります。応答に使うモデルは Bot に設定したエージェントモードのモデルです。このリポジトリではモデル名を決めていません。
@@ -72,3 +72,7 @@ cd relay && node --test test/
 - [ADR 0003: ホーム限定の巡回と起動前の判定](docs/adr/0003-home-timeline-and-preflight.md)
 - [ADR 0004: 好感度の未反応チェックと受信時の即リアクション](docs/adr/0004-affinity-tracking-and-ack.md)
 - [Misskey の運用知識](docs/knowledge/misskey.md)
+
+## ライセンス
+
+MIT License（[LICENSE](LICENSE)）です。

@@ -4,12 +4,17 @@
 //    types the webhook cannot deliver (reaction) to the same automation.
 //    POST /stream/setup {"token": "...", "hookSecret"?: "...", "sinceId"?: "..."} stores the token
 //    after checking it belongs to BOT_USERNAME. GET /stream/status shows state without secrets.
+//    /stream/* requires Authorization: Bearer ADMIN_TOKEN.
 // Settings come from wrangler.toml [vars]: DEVIN_WEBHOOK_URL, MISSKEY_ORIGIN, BOT_USERNAME, MISSKEY_WEBHOOK_ID.
+// ADMIN_TOKEN is a Wrangler secret, never a var.
 // Bump CODE_VERSION on every deploy: a Durable Object holding an outbound WebSocket keeps running old code otherwise.
-const CODE_VERSION = "1";
+const CODE_VERSION = "3";
 const STREAM_TYPES = ["reaction"];
+const HOOK_TYPES = new Set(["mention", "reply", "renote", "quote", "followed", "reaction"]);
 const UA = "misskey-devin-relay/1.0";
 const ALARM_MS = 30_000;
+const MAX_HOOK_BODY_BYTES = 64 * 1024;
+const CATCH_UP_LIMIT = 100;
 
 function config(env) {
   for (const k of ["DEVIN_WEBHOOK_URL", "MISSKEY_ORIGIN", "BOT_USERNAME"]) {
@@ -20,7 +25,54 @@ function config(env) {
     misskey: env.MISSKEY_ORIGIN.replace(/\/$/, ""),
     botUsername: env.BOT_USERNAME,
     webhookId: env.MISSKEY_WEBHOOK_ID,
+    adminToken: env.ADMIN_TOKEN,
   };
+}
+
+function bytesEqual(a, b) {
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+async function bearerAuthorized(request, expected) {
+  const header = request.headers.get("Authorization");
+  if (!header?.startsWith("Bearer ")) return false;
+  const encoder = new TextEncoder();
+  const providedHash = await crypto.subtle.digest("SHA-256", encoder.encode(header.slice(7)));
+  const expectedHash = await crypto.subtle.digest("SHA-256", encoder.encode(expected));
+  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
+  return bytesEqual(providedHash, expectedHash);
+}
+
+async function readTextWithLimit(request, maxBytes) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel("body too large");
+      } catch {}
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return "";
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 async function forwardToDevin(cfg, secret, body) {
@@ -50,6 +102,13 @@ export class MisskeyStream {
     this.connectedAt = null;
     this.lastEventAt = null;
     this.lastError = null;
+    this.chain = Promise.resolve();
+  }
+
+  enqueue(task) {
+    const run = this.chain.then(task);
+    this.chain = run.catch(() => {});
+    return run;
   }
 
   async fetch(request) {
@@ -78,33 +137,37 @@ export class MisskeyStream {
         if (!this.cfg.webhookId) return new Response("missing hookSecret", { status: 400 });
         hookSecret = (await misskeyApi(this.cfg, "i/webhooks/show", token, { webhookId: this.cfg.webhookId })).secret;
       }
-      await this.state.storage.put({ token, hookSecret, userId: me.id });
-      if (typeof sinceId === "string") await this.state.storage.put("lastId", sinceId);
-      this.closeSocket();
-      await this.ensureConnected();
+      await this.enqueue(async () => {
+        await this.state.storage.put({ token, hookSecret, userId: me.id });
+        if (typeof sinceId === "string") await this.state.storage.put("lastId", sinceId);
+        this.closeSocket();
+        await this.ensureConnected();
+      });
       return Response.json(await this.status());
     }
     if (url.pathname === "/stream/status") {
-      await this.ensureConnected();
+      await this.enqueue(() => this.ensureConnected());
       return Response.json(await this.status());
     }
     if (url.pathname === "/stream/tick") {
-      await this.ensureConnected();
+      await this.enqueue(() => this.ensureConnected());
       return new Response("ok");
     }
     return new Response("not found", { status: 404 });
   }
 
   async alarm() {
-    await this.ensureConnected();
-    const token = await this.state.storage.get("token");
-    if (token && this.ws) {
-      try {
-        await this.catchUp(token);
-      } catch (e) {
-        this.lastError = String(e);
+    await this.enqueue(async () => {
+      await this.ensureConnected();
+      const token = await this.state.storage.get("token");
+      if (token && this.ws) {
+        try {
+          await this.catchUp(token);
+        } catch (e) {
+          this.lastError = String(e);
+        }
       }
-    }
+    });
   }
 
   async status() {
@@ -145,7 +208,12 @@ export class MisskeyStream {
       this.ws = ws;
       this.connectedAt = new Date().toISOString();
       this.lastError = null;
-      ws.addEventListener("message", (ev) => this.state.waitUntil(this.onMessage(ev.data)));
+      ws.addEventListener("message", (ev) => {
+        const run = this.enqueue(() => this.onMessage(ev.data)).catch((e) => {
+          this.lastError = String(e);
+        });
+        this.state.waitUntil(run);
+      });
       const drop = (why) => {
         if (this.ws === ws) {
           this.ws = null;
@@ -174,14 +242,27 @@ export class MisskeyStream {
       await this.state.storage.put("lastId", latest[0]?.id ?? "0");
       return;
     }
-    const missed = await misskeyApi(this.cfg, "i/notifications", token, {
-      limit: 50,
-      sinceId: lastId,
-      includeTypes: STREAM_TYPES,
-      markAsRead: false,
-    });
+
+    const missed = [];
+    let sinceId = lastId;
+    for (;;) {
+      const batch = await misskeyApi(this.cfg, "i/notifications", token, {
+        limit: CATCH_UP_LIMIT,
+        sinceId,
+        includeTypes: STREAM_TYPES,
+        markAsRead: false,
+      });
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      missed.push(...batch);
+      if (batch.length < CATCH_UP_LIMIT) break;
+      const newest = batch[batch.length - 1]?.id;
+      if (!newest || newest <= sinceId) break;
+      sinceId = newest;
+    }
+
     this.lastCatchUp = { at: new Date().toISOString(), sinceId: lastId, found: missed.map((n) => n.id) };
-    for (const n of missed.sort((a, b) => (a.id < b.id ? -1 : 1))) await this.handle(n);
+    missed.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const n of missed) await this.handle(n);
   }
 
   async onMessage(data) {
@@ -195,6 +276,11 @@ export class MisskeyStream {
     if (msg.type === "channel" && msg.body?.id === "main" && msg.body.type === "notification") {
       await this.handle(msg.body.body);
     }
+  }
+
+  async advanceCursor(id) {
+    const current = await this.state.storage.get("lastId");
+    if (current == null || id > current) await this.state.storage.put("lastId", id);
   }
 
   async handle(n) {
@@ -222,7 +308,7 @@ export class MisskeyStream {
     this.lastForward = { at: new Date().toISOString(), id: n.id, devinStatus: res.status, detail };
     console.log(JSON.stringify({ via: "stream", type: n.type, id: n.id, devinStatus: res.status, detail }));
     if (!res.ok) throw new Error(`devin ${res.status}`);
-    await this.state.storage.put("lastId", n.id);
+    await this.advanceCursor(n.id);
   }
 }
 
@@ -241,18 +327,26 @@ export default {
   async fetch(request, env) {
     const cfg = config(env);
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/stream/")) return streamStub(env).fetch(request);
+    if (url.pathname.startsWith("/stream/")) {
+      if (!cfg.adminToken) throw new Error("missing var ADMIN_TOKEN");
+      if (!(await bearerAuthorized(request, cfg.adminToken))) return new Response("unauthorized", { status: 401 });
+      return streamStub(env).fetch(request);
+    }
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
     const secret = request.headers.get("X-Misskey-Hook-Secret");
     if (!secret) return new Response("missing secret", { status: 401 });
-    const body = await request.text();
+    const contentLength = Number(request.headers.get("Content-Length") ?? 0);
+    if (contentLength > MAX_HOOK_BODY_BYTES) return new Response("body too large", { status: 413 });
+    const body = await readTextWithLimit(request, MAX_HOOK_BODY_BYTES);
+    if (body == null) return new Response("body too large", { status: 413 });
     let payload;
     try {
       payload = JSON.parse(body);
     } catch {
       return new Response("invalid json", { status: 400 });
     }
-    if (payload.server !== cfg.misskey) return new Response("unknown server", { status: 403 });
+    if (payload?.server !== cfg.misskey) return new Response("unknown server", { status: 403 });
+    if (!HOOK_TYPES.has(payload.type)) return new Response("unsupported type", { status: 400 });
     const res = await forwardToDevin(cfg, secret, body);
     console.log(JSON.stringify({ type: payload.type, hookId: payload.hookId, devinStatus: res.status }));
     return new Response(await res.text(), { status: res.status });

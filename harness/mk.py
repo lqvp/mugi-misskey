@@ -15,7 +15,16 @@ def token():
     return t
 
 
-def _send(req, retries=3):
+class ApiError(SystemExit):
+    """API failure with enough metadata for callers to distinguish missing objects from transient errors."""
+
+    def __init__(self, message, status=None, error_code=None):
+        super().__init__(message)
+        self.status = status
+        self.error_code = error_code
+
+
+def _send(req, retries=3, retry_network=False):
     for i in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -26,11 +35,27 @@ def _send(req, retries=3):
             if e.code == 429 and i < retries - 1:
                 time.sleep(2 ** (i + 1))
                 continue
+            error_code = None
             try:
-                err = json.loads(body).get("error", body)
+                parsed = json.loads(body)
+                err = parsed.get("error", body) if isinstance(parsed, dict) else body[:500]
+                if isinstance(err, dict):
+                    error_code = err.get("code")
             except ValueError:
                 err = body[:500]
-            raise SystemExit(f"HTTP {e.code} {req.full_url}: {json.dumps(err, ensure_ascii=False)}")
+            raise ApiError(f"HTTP {e.code} {req.full_url}: {json.dumps(err, ensure_ascii=False)}",
+                           status=e.code, error_code=error_code)
+        except (urllib.error.URLError, TimeoutError) as e:
+            if retry_network and i < retries - 1:
+                time.sleep(2 ** (i + 1))
+                continue
+            raise ApiError(f"network error {req.full_url}: {e}") from e
+
+
+READ_ENDPOINTS = {
+    "emojis", "i", "i/notifications", "notes/show", "notes/timeline",
+    "users/relation", "users/show", "users/notes",
+}
 
 
 def api(endpoint, params=None, auth=True):
@@ -46,7 +71,7 @@ def api(endpoint, params=None, auth=True):
         headers["Authorization"] = "Bearer " + token()
     req = urllib.request.Request(f"{HOST}/api/{endpoint}",
                                  data=json.dumps(data).encode(), headers=headers, method="POST")
-    return _send(req)
+    return _send(req, retry_network=endpoint in READ_ENDPOINTS)
 
 
 EMOJI_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "mugi-misskey-emojis.json")
@@ -56,12 +81,16 @@ def emojis(max_age=6 * 3600):
     """Custom emoji list of the instance, cached locally (it is large and changes slowly)."""
     try:
         if time.time() - os.path.getmtime(EMOJI_CACHE) < max_age:
-            return json.load(open(EMOJI_CACHE, encoding="utf-8"))
+            with open(EMOJI_CACHE, encoding="utf-8") as f:
+                return json.load(f)
     except (OSError, ValueError):
         pass
     res = api("emojis", auth=False)["emojis"]
     os.makedirs(os.path.dirname(EMOJI_CACHE), exist_ok=True)
-    json.dump(res, open(EMOJI_CACHE, "w", encoding="utf-8"), ensure_ascii=False)
+    tmp = EMOJI_CACHE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False)
+    os.replace(tmp, EMOJI_CACHE)
     return res
 
 
@@ -187,7 +216,10 @@ def bump_affinity(acct, delta=None, note=None, set_score=None):
 
 
 def check_pending_replies(hours=24, penalty=-2):
-    """Check outgoing replies older than `hours`; penalize if no reaction or reply arrived."""
+    """Check outgoing replies older than `hours`; penalize if no reaction or reply arrived.
+
+    The response check intentionally uses aggregate reaction/reply counts, so reactions
+    from third parties or the bot itself also count as a lightweight response signal."""
     lg = ledger()
     cut = time.time() - hours * 3600
     results = []
@@ -203,10 +235,13 @@ def check_pending_replies(hours=24, penalty=-2):
             continue
         try:
             nt = api("notes/show", {"noteId": nid})
-        except SystemExit:
-            pr["resolved"] = True
-            changed = True
-            results.append({"note_id": nid, "acct": acct, "status": "missing"})
+        except ApiError as e:
+            if e.status == 404 or e.error_code == "NO_SUCH_NOTE":
+                pr["resolved"] = True
+                changed = True
+                results.append({"note_id": nid, "acct": acct, "status": "missing"})
+            else:
+                results.append({"note_id": nid, "acct": acct, "status": "error", "error": str(e)})
             continue
         if nt.get("reactionCount", 0) > 0 or nt.get("repliesCount", 0) > 0:
             pr["resolved"] = True
@@ -223,6 +258,10 @@ def check_pending_replies(hours=24, penalty=-2):
     return results
 
 
+def multipart_quote(value):
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+
+
 def upload(path, name=None, folder_id=None, sensitive=False, comment=None):
     """Upload a local file to the drive (drive/files/create); returns the DriveFile."""
     b = uuid.uuid4().hex
@@ -236,7 +275,7 @@ def upload(path, name=None, folder_id=None, sensitive=False, comment=None):
         parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
     ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
     with open(path, "rb") as f:
-        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{fields["name"]}"\r\n'
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{multipart_quote(fields["name"])}"\r\n'
                      f"Content-Type: {ctype}\r\n\r\n".encode() + f.read() + b"\r\n")
     parts.append(f"--{b}--\r\n".encode())
     req = urllib.request.Request(f"{HOST}/api/drive/files/create", data=b"".join(parts), method="POST",
@@ -254,15 +293,20 @@ def resolve_user(acct):
     return api("users/show", p)
 
 
+def is_self_user(author, my_username):
+    return author.get("username") == my_username and author.get("host") is None
+
+
 def with_mention(text, author, my_username):
     """Prefix @user or @user@host unless the author is ourselves or already mentioned.
 
     Misskey only notifies a reply's author when they are mentioned (e.g. when
     replying under our own note)."""
-    if text is None or author["username"] == my_username:
+    if text is None or is_self_user(author, my_username):
         return text
     acct = "@" + author["username"] + ("@" + author["host"] if author.get("host") else "")
-    return text if text.startswith(acct) else acct + " " + text
+    already = text == acct or (text.startswith(acct) and len(text) > len(acct) and text[len(acct)].isspace())
+    return text if already else acct + " " + text
 
 
 def fmt_note(n):
@@ -287,7 +331,7 @@ def main():
     p = argparse.ArgumentParser(description="Misskey harness")
     p.add_argument("--raw", action="store_true", help="print raw JSON")
     s = p.add_subparsers(dest="cmd", required=True)
-    a = s.add_parser("api", help="call any endpoint: api <endpoint> [json|@file]")
+    a = s.add_parser("api", help="owner-approved maintenance only: call any endpoint: api <endpoint> [json|@file]")
     a.add_argument("endpoint"); a.add_argument("params", nargs="?", default="{}")
     a.add_argument("--noauth", action="store_true")
     s.add_parser("me")
@@ -297,18 +341,18 @@ def main():
                                            choices=["public", "home", "followers", "specified"])
     n.add_argument("--reply"); n.add_argument("--renote"); n.add_argument("--file", action="append", default=[],
                                                                           help="local path or drive file id")
-    n.add_argument("--force", action="store_true", help="skip duplicate reply and mutual-follow checks")
+    n.add_argument("--force", action="store_true", help="owner-approved maintenance only: skip duplicate reply and mutual-follow checks")
     n.add_argument("--to", action="append", default=[], help="@user for visibility=specified")
     n.add_argument("--local-only", action="store_true")
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
-    r.add_argument("--force", action="store_true", help="skip repeat-emoji and per-user cooldown checks")
+    r.add_argument("--force", action="store_true", help="owner-approved maintenance only: skip repeat-emoji and per-user cooldown checks")
     r.add_argument("--keep-ack", action="store_true", help="keep existing 👀 ack reaction instead of replacing it")
     ur = s.add_parser("unreact", help="remove a reaction from a note")
     ur.add_argument("note_id"); ur.add_argument("reaction", nargs="?")
     ak = s.add_parser("ack", help="immediately acknowledge a received mention/reply with a reaction")
     ak.add_argument("note_id"); ak.add_argument("reaction", nargs="?", default="👀")
-    ak.add_argument("--force", action="store_true", help="skip mutual-follow check")
+    ak.add_argument("--force", action="store_true", help="owner-approved maintenance only: skip mutual-follow check")
     rl = s.add_parser("relation", help="check follow/mutual status for @acct or user ID")
     rl.add_argument("target")
     af = s.add_parser("aff", help="read or adjust affinity")
@@ -354,7 +398,8 @@ def main():
     if o.cmd == "api":
         prm = o.params
         if prm.startswith("@"):
-            prm = open(prm[1:], encoding="utf-8").read()
+            with open(prm[1:], encoding="utf-8") as f:
+                prm = f.read()
         res = api(o.endpoint, json.loads(prm), auth=not o.noauth)
     elif o.cmd == "me":
         res = api("i")
@@ -375,7 +420,7 @@ def main():
             if not o.force and not is_master(author) and not is_mutual(user_relation(author["id"])):
                 sys.exit("refused: reply target is not a mutual follow (use --force to override)")
             my_username = api("i")["username"]
-            if author["username"] != my_username:
+            if not is_self_user(author, my_username):
                 reply_acct = "@" + author["username"] + ("@" + author["host"] if author.get("host") else "")
             if prm.get("text") is not None:
                 prm["text"] = with_mention(prm["text"], author, my_username)

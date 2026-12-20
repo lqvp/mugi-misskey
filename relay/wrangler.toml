@@ -1,5 +1,6 @@
 # Copy and edit the [vars] values before `npx wrangler deploy`. No secrets live here:
 # the Misskey token and webhook secret are sent once to POST /stream/setup and kept in Durable Object storage.
+# Set the management token with `npx wrangler secret put ADMIN_TOKEN`; never write it here.
 name = "misskey-devin-relay"
 main = "worker.js"
 compatibility_date = "2026-11-01"
@@ -24,3 +25,7 @@ crons = ["* * * * *"]
 
 [observability]
 enabled = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
