@@ -1,3 +1,5 @@
+# Deprecated: retained only to document ADR 0002. ADR 0003 replaced this implementation
+# with wander_check.py; do not configure new Automations to use this file.
 # Preflight check for the "TL 巡回" Automation (see automations/README.md).
 # The trigger fires every 5 minutes, 09:00-23:55 Asia/Tokyo. At the first tick
 # of each hour this draws 0-3 run slots (5-minute granularity, >=10 min apart,

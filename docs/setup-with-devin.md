@@ -54,8 +54,12 @@ MISSKEY_HOST=https://<instance> python3 <MEMORY>/files/misskey-harness/mk.py me
 | `BOT_USERNAME` | Bot アカウントのユーザー名（`@` なし） |
 | `MISSKEY_WEBHOOK_ID` | 空のままでよい（手順 6 の後に入れれば、セットアップ時にシークレットを Misskey から読みます） |
 
+管理用トークンをランダムに作り、Wrangler secret として保存します。`wrangler.toml` には書きません。
+
 ```sh
-cd relay && npx wrangler deploy
+cd relay
+npx wrangler deploy
+npx wrangler secret put ADMIN_TOKEN
 ```
 
 ## 6. Misskey の Webhook を作る
@@ -64,17 +68,19 @@ Misskey の「設定 → Webhook」で作成します。
 
 - URL: リレーの URL（`https://<worker>.<subdomain>.workers.dev`）
 - シークレット: 手順 3 の値
-- イベント: メンション、返信、引用（対応している場合）、フォローされた
+- イベント: メンション、返信、リノート、フォローされた（引用は `renote` イベントとして届きます）
 
 ## 7. リアクションの監視を始める
 
-Durable Object にトークンとシークレットを一度だけ渡します。値はファイルに書かず、環境変数で渡します。
+Durable Object にトークンとシークレットを一度だけ渡します。値はファイルに書かず、環境変数で渡します。curl で使うシェルには、同じ管理用トークンを `ADMIN_TOKEN` として入れておきます。
 
 ```sh
 curl -sS -X POST https://<worker>/stream/setup \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
   -d "{\"token\":\"$MISSKEY_TOKEN\",\"hookSecret\":\"$MISSKEY_HOOK_SECRET\"}"
-curl -sS https://<worker>/stream/status
+curl -sS https://<worker>/stream/status \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 `connected: true` になれば完了です。値は Durable Object のストレージにだけ保存されます。
@@ -88,7 +94,7 @@ TL 巡回の Preflight check には [automations/preflight/wander_check.py](../a
 ## 9. 確認する
 
 - 別のアカウントから Bot にメンションして、数秒〜数十秒で返事が来るか。
-- Bot のノートにリアクションを付けて、`/stream/status` の `lastForward.devinStatus` が 200 か。
+- Bot のノートにリアクションを付けて、認証付きで叩いた `/stream/status` の `lastForward.devinStatus` が 200 か。
 - Misskey の Webhook 画面で、最後の送信結果が 200 か。
 
 ## つまずきどころ

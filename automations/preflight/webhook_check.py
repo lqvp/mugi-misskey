@@ -7,15 +7,24 @@ ALLOWED = {"mention", "reply", "quote", "followed", "reaction"}
 NOTE_TYPES = {"mention", "reply", "quote"}
 
 
+def is_quote(note):
+    """Misskey sends quote notes through the renote webhook type."""
+    if not isinstance(note, dict) or note.get("renoteId") is None:
+        return False
+    return (note.get("text") is not None or note.get("cw") is not None or
+            note.get("replyId") is not None or note.get("poll") is not None or
+            bool(note.get("fileIds")))
+
+
 def decide(ev):
     payload = ev.get("payload") or {}
     nested = payload.get("body")
     mk = nested if isinstance(nested, dict) and "type" in nested else payload
-    typ = mk.get("type")
-    if typ not in ALLOWED:
-        return {"run": False, "reason": f"type {typ!r} not handled"}
     inner = mk.get("body") or {}
     note = inner.get("note") or {}
+    typ = "quote" if mk.get("type") == "renote" and is_quote(note) else mk.get("type")
+    if typ not in ALLOWED:
+        return {"run": False, "reason": f"type {typ!r} not handled"}
     if typ in NOTE_TYPES:
         actor = note.get("user") or {}
     else:
@@ -37,12 +46,12 @@ def decide(ev):
 
 
 def main():
-    with open(os.environ["EVENT_FILE"], encoding="utf-8") as f:
-        ev = json.load(f)
     try:
+        with open(os.environ["EVENT_FILE"], encoding="utf-8") as f:
+            ev = json.load(f)
         out = decide(ev)
-    except (AttributeError, KeyError, TypeError):
-        out = {"run": True}
+    except Exception as e:
+        out = {"run": False, "reason": f"preflight error: {type(e).__name__}"}
     with open(os.environ["OUTPUT_FILE"], "w", encoding="utf-8") as f:
         json.dump(out, f)
 

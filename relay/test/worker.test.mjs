@@ -6,6 +6,7 @@ const env = {
   DEVIN_WEBHOOK_URL: "https://devin.example.com/hook",
   MISSKEY_ORIGIN: "https://misskey.example.com",
   BOT_USERNAME: "examplebot",
+  ADMIN_TOKEN: "admin-token",
 };
 
 let calls;
@@ -57,7 +58,7 @@ test("forwards with the secret moved to X-Webhook-Secret", async () => {
 
 test("passes Devin's error status through", async () => {
   devinStatus = 401;
-  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN });
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention" });
   const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "bad" }, body });
   assert.equal(res.status, 401);
 });
@@ -114,4 +115,108 @@ test("stream keeps the cursor when Devin rejects", async () => {
   const state = fakeState({ hookSecret: "hs", lastId: "a" });
   await assert.rejects(new MisskeyStream(state, env).handle(reaction("b")), /devin 500/);
   assert.equal(state.data.get("lastId"), "a");
+});
+
+test("rejects unsupported hook types without forwarding", async () => {
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "note" });
+  const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "s" }, body });
+  assert.equal(res.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("rejects oversized hook bodies without forwarding", async () => {
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention", pad: "x".repeat(70 * 1024) });
+  const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "s" }, body });
+  assert.equal(res.status, 413);
+  assert.equal(calls.length, 0);
+});
+
+
+test("webhook relay does not depend on the admin token", async () => {
+  const relayEnv = { ...env };
+  delete relayEnv.ADMIN_TOKEN;
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention" });
+  const res = await worker.fetch(new Request("https://relay.example.com/", {
+    method: "POST", headers: { "X-Misskey-Hook-Secret": "s" }, body,
+  }), relayEnv);
+  assert.equal(res.status, 200);
+});
+
+function envWithStreamStub() {
+  const seen = [];
+  const relayEnv = {
+    ...env,
+    STREAM: {
+      idFromName: (name) => ({ name }),
+      get: () => ({
+        fetch: async (request) => {
+          seen.push(request.url);
+          return new Response("stub ok");
+        },
+      }),
+    },
+  };
+  return { relayEnv, seen };
+}
+
+test("stream endpoints require the admin bearer token", async () => {
+  const { relayEnv, seen } = envWithStreamStub();
+  for (const headers of [{}, { Authorization: "Bearer wrong" }]) {
+    const res = await worker.fetch(new Request("https://relay.example.com/stream/status", { headers }), relayEnv);
+    assert.equal(res.status, 401);
+  }
+  const res = await worker.fetch(
+    new Request("https://relay.example.com/stream/status", { headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}` } }),
+    relayEnv,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, ["https://relay.example.com/stream/status"]);
+});
+
+test("stream cursor never moves backwards", async () => {
+  const state = fakeState({ lastId: "m" });
+  const stream = new MisskeyStream(state, env);
+  await stream.advanceCursor("z");
+  await stream.advanceCursor("a");
+  assert.equal(state.data.get("lastId"), "z");
+});
+
+test("stream queue serializes asynchronous work", async () => {
+  const stream = new MisskeyStream(fakeState({}), env);
+  let active = 0;
+  let maxActive = 0;
+  await Promise.all(
+    [1, 2, 3].map(() =>
+      stream.enqueue(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active -= 1;
+      }),
+    ),
+  );
+  assert.equal(maxActive, 1);
+});
+
+test("catch-up paginates large backlogs and forwards oldest first", async () => {
+  const notifications = Array.from({ length: 102 }, (_, i) => reaction(`b${String(i + 1).padStart(3, "0")}`)).reverse();
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).endsWith("/api/i/notifications")) {
+      const params = JSON.parse(init.body);
+      const rows = notifications.filter((n) => n.id > params.sinceId).sort((a, b) => (a.id < b.id ? -1 : 1));
+      return Response.json(rows.slice(0, params.limit));
+    }
+    return new Response("ok", { status: 200 });
+  };
+
+  const state = fakeState({ hookSecret: "hs", userId: "me", lastId: "b000" });
+  await new MisskeyStream(state, env).catchUp("token");
+  const apiCalls = calls.filter((c) => c.url.endsWith("/api/i/notifications"));
+  const forwards = calls.filter((c) => c.url === env.DEVIN_WEBHOOK_URL);
+  assert.equal(apiCalls.length, 2);
+  assert.equal(forwards.length, 102);
+  assert.equal(JSON.parse(forwards[0].init.body).eventId, "b001");
+  assert.equal(JSON.parse(forwards.at(-1).init.body).eventId, "b102");
+  assert.equal(state.data.get("lastId"), "b102");
 });

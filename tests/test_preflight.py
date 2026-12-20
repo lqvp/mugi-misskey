@@ -57,6 +57,26 @@ class WebhookCheck(unittest.TestCase):
         self.assertEqual(item["id"], "event:event-example")
         self.assertEqual(item["actor"], "@alice")
 
+
+    def test_quote_like_renote_is_accepted_but_pure_renote_is_not(self):
+        note = {"id": "quote-example", "text": "comment", "renoteId": "orig-example",
+                "user": {"username": "alice", "isBot": False}}
+        item, = webhook.decide({"payload": {"type": "renote", "body": {"note": note}}})["items"]
+        self.assertEqual(item["type"], "quote")
+        self.assertEqual(item["id"], "note:quote-example")
+        pure = dict(note)
+        pure["text"] = None
+        self.assertIs(webhook.decide({"payload": {"type": "renote", "body": {"note": pure}}})["run"], False)
+
+    def test_malformed_payload_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / "event.json"
+            output = Path(tmp) / "out.json"
+            event.write_text(json.dumps({"payload": {"type": "mention", "body": {"note": "malformed"}}}))
+            with patch.dict(os.environ, EVENT_FILE=str(event), OUTPUT_FILE=str(output)):
+                webhook.main()
+            self.assertIs(json.loads(output.read_text())["run"], False)
+
     def test_bot_and_outgoing_follow_are_skipped(self):
         for event_type, actor in (
             ("followed", {"username": webhook.BOT_USERNAME}),

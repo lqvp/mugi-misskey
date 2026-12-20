@@ -208,7 +208,7 @@ class SocialGuards(unittest.TestCase):
             if nid == "n-ign":
                 return {"reactionCount": 0, "repliesCount": 0}
             if nid == "n-miss":
-                raise SystemExit("HTTP 404")
+                raise mk.ApiError("HTTP 400", status=400, error_code="NO_SUCH_NOTE")
             raise AssertionError(f"unexpected noteId: {nid}")
 
         with patch.object(mk, "ledger", return_value=lg), patch.object(mk, "_save") as save, \
@@ -348,6 +348,88 @@ class SocialGuards(unittest.TestCase):
             ("notes/reactions/delete", {"noteId": "note-1"}),
             ("notes/reactions/delete", {"noteId": "note-2", "reaction": "👀"}),
         ])
+
+
+class Robustness(unittest.TestCase):
+    def test_remote_same_username_is_not_self(self):
+        author = {"username": "bot", "host": "remote.example.com"}
+        self.assertEqual(mk.with_mention("hi", author, "bot"), "@bot@remote.example.com hi")
+
+    def test_mention_prefix_requires_a_boundary(self):
+        author = {"username": "alice", "host": None}
+        self.assertEqual(mk.with_mention("@alice_sub hi", author, "bot"), "@alice @alice_sub hi")
+        self.assertEqual(mk.with_mention("@alice\nhi", author, "bot"), "@alice\nhi")
+
+    def test_pending_reply_transient_error_stays_unresolved(self):
+        now = 200_000.0
+        lg = {"replied": [], "reactions": [], "pending_replies": [
+            {"note_id": "n-err", "acct": "@eve", "t": now - 25 * 3600, "resolved": False},
+        ]}
+        with patch.object(mk, "ledger", return_value=lg), patch.object(mk, "_save") as save, \
+             patch.object(mk, "api", side_effect=mk.ApiError("HTTP 500", status=500)), \
+             patch.object(mk.time, "time", return_value=now):
+            res = mk.check_pending_replies(hours=24)
+        self.assertEqual(res[0]["status"], "error")
+        self.assertFalse(lg["pending_replies"][0]["resolved"])
+        save.assert_not_called()
+
+    def test_multipart_quote_escapes_header_parameter(self):
+        self.assertEqual(mk.multipart_quote('a"b\\c\r\nd'), 'a\\"b\\\\cd')
+
+
+    def test_upload_escapes_multipart_filename_header(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / 'bad"na\nme.txt'
+            path.write_bytes(b"x")
+            requests = []
+
+            def fake_send(req):
+                requests.append(req)
+                return {"id": "drive-file"}
+
+            with patch.object(mk, "token", return_value="token"), patch.object(mk, "_send", side_effect=fake_send):
+                mk.upload(str(path))
+        self.assertIn(b'filename="bad\\"name.txt"', requests[0].data)
+
+    def test_emoji_cache_write_is_atomic(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cache = str(pathlib.Path(td) / "emojis.json")
+            with patch.object(mk, "EMOJI_CACHE", cache), \
+                 patch.object(mk, "api", return_value={"emojis": [{"name": "x"}]}):
+                self.assertEqual(mk.emojis(0), [{"name": "x"}])
+            self.assertTrue(pathlib.Path(cache).exists())
+            self.assertFalse(pathlib.Path(cache + ".tmp").exists())
+
+
+    def test_http_error_preserves_status_and_misskey_error_code(self):
+        body = json.dumps({"error": {"code": "NO_SUCH_NOTE", "message": "No such note."}}).encode()
+        err = mk.urllib.error.HTTPError("https://misskey.example.com/api/notes/show", 400, "Bad Request", None, io.BytesIO(body))
+        req = mk.urllib.request.Request("https://misskey.example.com/api/notes/show", data=b"{}")
+        with patch.object(mk.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(mk.ApiError) as raised:
+                mk._send(req, retries=1)
+        self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(raised.exception.error_code, "NO_SUCH_NOTE")
+
+    def test_network_errors_are_retried(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        req = mk.urllib.request.Request("https://misskey.example.com/api/x", data=b"{}")
+        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
+             patch.object(mk.time, "sleep") as sleep:
+            self.assertEqual(mk._send(req), {})
+        self.assertEqual(open_.call_count, 2)
+        sleep.assert_called_once_with(2)
 
 
 if __name__ == "__main__":
