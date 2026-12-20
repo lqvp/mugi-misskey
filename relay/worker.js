@@ -8,9 +8,13 @@
 // Settings come from wrangler.toml [vars]: DEVIN_WEBHOOK_URL, MISSKEY_ORIGIN, BOT_USERNAME, MISSKEY_WEBHOOK_ID.
 // ADMIN_TOKEN is a Wrangler secret, never a var.
 // Bump CODE_VERSION on every deploy: a Durable Object holding an outbound WebSocket keeps running old code otherwise.
-const CODE_VERSION = "3";
+const CODE_VERSION = "4";
 const STREAM_TYPES = ["reaction"];
 const HOOK_TYPES = new Set(["mention", "reply", "renote", "quote", "followed", "reaction"]);
+const NOTE_HOOK_TYPES = new Set(["mention", "reply", "quote"]);
+const DAILY_LIMIT = 10;
+const RATE_PREFIX = "daily-rate:";
+const JST_DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" });
 const UA = "misskey-devin-relay/1.0";
 const ALARM_MS = 30_000;
 const MAX_HOOK_BODY_BYTES = 64 * 1024;
@@ -26,6 +30,7 @@ function config(env) {
     botUsername: env.BOT_USERNAME,
     webhookId: env.MISSKEY_WEBHOOK_ID,
     adminToken: env.ADMIN_TOKEN,
+    privilegedUsers: new Map(Object.entries(JSON.parse(env.MISSKEY_PRIVILEGED_USERS ?? "{}"))),
   };
 }
 
@@ -38,14 +43,33 @@ function bytesEqual(a, b) {
   return diff === 0;
 }
 
-async function bearerAuthorized(request, expected) {
-  const header = request.headers.get("Authorization");
-  if (!header?.startsWith("Bearer ")) return false;
+async function secretMatches(provided, expected) {
+  if (!provided || !expected) return false;
   const encoder = new TextEncoder();
-  const providedHash = await crypto.subtle.digest("SHA-256", encoder.encode(header.slice(7)));
+  const providedHash = await crypto.subtle.digest("SHA-256", encoder.encode(provided));
   const expectedHash = await crypto.subtle.digest("SHA-256", encoder.encode(expected));
   if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
   return bytesEqual(providedHash, expectedHash);
+}
+
+function bearerAuthorized(request, expected) {
+  const header = request.headers.get("Authorization");
+  return header?.startsWith("Bearer ") && secretMatches(header.slice(7), expected);
+}
+
+function isNoteHook(payload) {
+  if (NOTE_HOOK_TYPES.has(payload.type)) return true;
+  const note = payload.body?.note;
+  return payload.type === "renote" && note?.renoteId != null &&
+    (note.text != null || note.cw != null || note.replyId != null || note.poll != null || note.fileIds?.length > 0);
+}
+
+function dropHook(reason) {
+  return Response.json({ dropped: reason });
+}
+
+function dailyKey(userId) {
+  return `${RATE_PREFIX}${JST_DAY.format(Date.now())}:${userId}`;
 }
 
 async function readTextWithLimit(request, maxBytes) {
@@ -84,14 +108,25 @@ async function forwardToDevin(cfg, secret, body) {
   return res;
 }
 
-async function misskeyApi(cfg, endpoint, token, params = {}) {
+async function misskeyApi(cfg, endpoint, token, params = {}, signal) {
   const res = await fetch(`${cfg.misskey}/api/${endpoint}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "User-Agent": UA, Authorization: `Bearer ${token}` },
     body: JSON.stringify(params),
+    signal,
   });
   if (!res.ok) throw new Error(`misskey ${endpoint} ${res.status}`);
   return res.status === 204 ? null : res.json();
+}
+
+async function relayHook(cfg, payload, secret, body) {
+  const res = await forwardToDevin(cfg, secret, body);
+  console.log(JSON.stringify({ type: payload.type, hookId: payload.hookId, devinStatus: res.status }));
+  return res;
+}
+
+function hookResponse(res) {
+  return new Response(res.body, { status: res.status });
 }
 
 export class MisskeyStream {
@@ -118,6 +153,9 @@ export class MisskeyStream {
       this.state.abort("code updated");
     }
     const url = new URL(request.url);
+    if (url.pathname === "/webhook" && request.method === "POST") {
+      return this.handleNoteHook(request);
+    }
     if (url.pathname === "/stream/setup" && request.method === "POST") {
       let token, sinceId, hookSecret;
       try {
@@ -150,10 +188,70 @@ export class MisskeyStream {
       return Response.json(await this.status());
     }
     if (url.pathname === "/stream/tick") {
+      await this.cleanDailyLimits();
       await this.enqueue(() => this.ensureConnected());
       return new Response("ok");
     }
     return new Response("not found", { status: 404 });
+  }
+
+  async cleanDailyLimits() {
+    const storage = this.state.storage;
+    const expired = await storage.list({ prefix: RATE_PREFIX, end: RATE_PREFIX + JST_DAY.format(Date.now()), limit: 128 });
+    if (expired.size) await storage.delete([...expired.keys()]);
+  }
+
+  takeDailySlot(userId) {
+    const key = dailyKey(userId);
+    return this.state.storage.transaction(async (txn) => {
+      const count = (await txn.get(key)) ?? 0;
+      if (count >= DAILY_LIMIT) return false;
+      await txn.put(key, count + 1);
+      return true;
+    });
+  }
+
+  async handleNoteHook(request) {
+    const stored = await this.state.storage.get(["token", "hookSecret", "userId"]);
+    const token = stored.get("token");
+    if (!token || !stored.get("hookSecret")) return new Response("relay not configured", { status: 503 });
+    const secret = request.headers.get("X-Misskey-Hook-Secret");
+    if (!(await secretMatches(secret, stored.get("hookSecret")))) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    const body = await request.text();
+    const payload = JSON.parse(body);
+    const note = payload.body?.note;
+    const user = note?.user;
+    if (typeof user?.id !== "string" || !user.id || typeof note.id !== "string" || !note.id) {
+      return dropHook("invalid-note");
+    }
+    if (user.isBot === true || user.id === stored.get("userId") ||
+        (user.host == null && user.username === this.cfg.botUsername)) return dropHook("bot-or-self");
+    const privileged = this.cfg.privilegedUsers.has(user.id) &&
+      this.cfg.privilegedUsers.get(user.id) === (user.host ?? null);
+    if (!privileged) {
+      if ((await this.state.storage.get(dailyKey(user.id))) >= DAILY_LIMIT) return dropHook("rate-limited");
+      let relation;
+      try {
+        relation = await misskeyApi(this.cfg, "users/relation", token, { userId: user.id }, AbortSignal.timeout(5_000));
+        if (Array.isArray(relation)) [relation] = relation;
+      } catch {
+        console.warn(JSON.stringify({ type: payload.type, error: "relation-check-failed" }));
+        return new Response("relation check unavailable", { status: 503 });
+      }
+      if (relation?.isFollowing !== true || relation?.isFollowed !== true) return dropHook("not-mutual");
+      if (!(await this.takeDailySlot(user.id))) return dropHook("rate-limited");
+    }
+    const res = await relayHook(this.cfg, payload, secret, body);
+    if (res.ok) {
+      try {
+        await misskeyApi(this.cfg, "notes/reactions/create", token, { noteId: note.id, reaction: "👀" }, AbortSignal.timeout(5_000));
+      } catch {
+        console.warn(JSON.stringify({ type: payload.type, error: "ack-failed" }));
+      }
+    }
+    return hookResponse(res);
   }
 
   async alarm() {
@@ -347,9 +445,14 @@ export default {
     }
     if (payload?.server !== cfg.misskey) return new Response("unknown server", { status: 403 });
     if (!HOOK_TYPES.has(payload.type)) return new Response("unsupported type", { status: 400 });
-    const res = await forwardToDevin(cfg, secret, body);
-    console.log(JSON.stringify({ type: payload.type, hookId: payload.hookId, devinStatus: res.status }));
-    return new Response(await res.text(), { status: res.status });
+    if (isNoteHook(payload)) {
+      return streamStub(env).fetch(new Request("https://stream/webhook", {
+        method: "POST",
+        headers: { "X-Misskey-Hook-Secret": secret },
+        body,
+      }));
+    }
+    return hookResponse(await relayHook(cfg, payload, secret, body));
   },
 
   async scheduled(_event, env, ctx) {

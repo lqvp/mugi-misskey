@@ -48,7 +48,7 @@ test("rejects other servers", async () => {
 });
 
 test("forwards with the secret moved to X-Webhook-Secret", async () => {
-  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention" });
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "followed" });
   const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "s3cret" }, body });
   assert.equal(res.status, 200);
   assert.equal(calls[0].url, env.DEVIN_WEBHOOK_URL);
@@ -58,7 +58,7 @@ test("forwards with the secret moved to X-Webhook-Secret", async () => {
 
 test("passes Devin's error status through", async () => {
   devinStatus = 401;
-  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention" });
+  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "followed" });
   const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "bad" }, body });
   assert.equal(res.status, 401);
 });
@@ -69,6 +69,7 @@ test("fails loudly when a var is missing", async () => {
 
 function fakeState(initial) {
   const data = new Map(Object.entries(initial));
+  let transactions = Promise.resolve();
   return {
     data,
     storage: {
@@ -78,6 +79,17 @@ function fakeState(initial) {
       async put(k, v) {
         if (typeof k === "object") for (const [a, b] of Object.entries(k)) data.set(a, b);
         else data.set(k, v);
+      },
+      transaction(fn) {
+        const run = transactions.then(() => fn(this));
+        transactions = run.catch(() => {});
+        return run;
+      },
+      async list({ prefix, end, limit }) {
+        return new Map([...data].filter(([k]) => k.startsWith(prefix) && k < end).sort().slice(0, limit));
+      },
+      async delete(keys) {
+        for (const key of keys) data.delete(key);
       },
       async getAlarm() {
         return data.get("alarm") ?? null;
@@ -157,13 +169,142 @@ test("rejects oversized hook bodies without forwarding", async () => {
 
 
 test("webhook relay does not depend on the admin token", async () => {
-  const relayEnv = { ...env };
+  const { relayEnv, send } = noteRelay();
   delete relayEnv.ADMIN_TOKEN;
-  const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "mention" });
-  const res = await worker.fetch(new Request("https://relay.example.com/", {
-    method: "POST", headers: { "X-Misskey-Hook-Secret": "s" }, body,
-  }), relayEnv);
+  const res = await send();
   assert.equal(res.status, 200);
+  assert.equal(calls.length, 3);
+});
+
+const defaultActor = { id: "alice", username: "alice", host: null };
+const mutual = [{ isFollowing: true, isFollowed: true }];
+
+function noteRelay({ relation = mutual, relationStatus = 200, ackStatus = 204, configured = true } = {}) {
+  const relayEnv = {
+    ...env,
+    MISSKEY_PRIVILEGED_USERS: JSON.stringify({ owner: null, delegated: "remote.example.com" }),
+    STREAM: { idFromName: (name) => name, get: () => stream },
+  };
+  const state = fakeState(configured ? { hookSecret: "hs", token: "ms", userId: "me" } : {});
+  let stream = new MisskeyStream(state, relayEnv);
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (url.endsWith("/users/relation")) return Response.json(relation, { status: relationStatus });
+    if (url.endsWith("/notes/reactions/create")) return new Response(null, { status: ackStatus });
+    if (url.endsWith("/streaming")) return new Response(null, { status: 503 });
+    assert.equal(url, env.DEVIN_WEBHOOK_URL);
+    return new Response(null, { status: devinStatus });
+  };
+  const send = ({ type = "mention", user = defaultActor, id = "n1", secret = "hs", ...note } = {}) => {
+    const payload = { server: env.MISSKEY_ORIGIN, type, body: { note: { id, user, ...note } } };
+    return worker.fetch(new Request("https://relay.example.com/", {
+      method: "POST", headers: { "X-Misskey-Hook-Secret": secret }, body: JSON.stringify(payload),
+    }), relayEnv);
+  };
+  return { relayEnv, state, send, restart: () => { stream = new MisskeyStream(state, relayEnv); } };
+}
+
+test("checks mutual follow and ACKs an eligible note after forwarding its original payload", async () => {
+  const { send } = noteRelay();
+  devinStatus = 204;
+  assert.equal((await send()).status, 204);
+  assert.deepEqual(calls.map(({ url }) => url), [
+    `${env.MISSKEY_ORIGIN}/api/users/relation`, env.DEVIN_WEBHOOK_URL,
+    `${env.MISSKEY_ORIGIN}/api/notes/reactions/create`,
+  ]);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { userId: "alice" });
+  assert.equal(calls[0].init.headers.Authorization, "Bearer ms");
+  assert.equal(calls[1].init.headers["X-Webhook-Secret"], "hs");
+  assert.deepEqual(JSON.parse(calls[1].init.body).body.note, { id: "n1", user: defaultActor });
+  assert.equal(calls[2].init.headers.Authorization, "Bearer ms");
+  assert.deepEqual(JSON.parse(calls[2].init.body), { noteId: "n1", reaction: "👀" });
+});
+
+test("drops either direction of non-mutual follow without forwarding or reacting", async () => {
+  for (const relation of [{ isFollowing: true, isFollowed: false }, [{ isFollowing: false, isFollowed: true }]]) {
+    calls = [];
+    const { send } = noteRelay({ relation });
+    const res = await send();
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { dropped: "not-mutual" });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("does not process unauthenticated, malformed, bot or self note events", async () => {
+  const { send } = noteRelay();
+  assert.equal((await send({ secret: "wrong" })).status, 401);
+  for (const opts of [{ user: null }, { id: "" }, { user: { ...defaultActor, isBot: true } }, { user: { id: "me" } },
+    { user: { id: "else", username: env.BOT_USERNAME, host: null } }]) {
+    const res = await send(opts);
+    assert.equal(res.status, 200);
+    assert.ok((await res.json()).dropped);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("does not forward or ACK if settings or relation lookup are unavailable", async () => {
+  assert.equal((await noteRelay({ configured: false }).send()).status, 503);
+  assert.equal((await noteRelay({ relationStatus: 502 }).send()).status, 503);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.endsWith("/users/relation"));
+});
+
+test("a Devin failure does not ACK and an ACK failure preserves the Devin response", async () => {
+  const { send } = noteRelay({ ackStatus: 500 });
+  devinStatus = 502;
+  assert.equal((await send()).status, 502);
+  assert.equal(calls.length, 2);
+  devinStatus = 202;
+  assert.equal((await send()).status, 202);
+  assert.ok(calls[4].url.endsWith("/notes/reactions/create"));
+});
+
+test("privileged accounts bypass quota and relation checks only with the registered host", async () => {
+  const { send } = noteRelay({ relation: [] });
+  for (const user of [{ id: "owner", host: null }, { id: "delegated", host: "remote.example.com" }]) {
+    for (let i = 0; i < 11; i++) assert.equal((await send({ user })).status, 200);
+  }
+  assert.equal(calls.filter(({ url }) => url === env.DEVIN_WEBHOOK_URL).length, 22);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/notes/reactions/create")).length, 22);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/users/relation")).length, 0);
+  for (const user of [{ id: "owner", host: "remote.example.com" }, { id: "delegated", host: null }]) {
+    assert.deepEqual(await (await send({ user })).json(), { dropped: "not-mutual" });
+  }
+});
+
+test("shares ten slots across note event types, persists across restart and resets at JST midnight", async (t) => {
+  const midnight = Date.parse("2026-12-20T15:00:00.000Z");
+  const now = t.mock.method(Date, "now", () => midnight - 1);
+  const { relayEnv, state, send, restart } = noteRelay();
+  const kinds = [{ type: "mention" }, { type: "reply" }, { type: "quote" },
+    { type: "renote", renoteId: "original", fileIds: ["file"] }];
+  const results = await Promise.all(Array.from({ length: 11 }, (_, i) => send({ ...kinds[i % kinds.length], id: `n${i}` })));
+  for (const res of results) assert.equal(res.status, 200);
+  assert.equal(calls.filter(({ url }) => url === env.DEVIN_WEBHOOK_URL).length, 10);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/notes/reactions/create")).length, 10);
+  const dropped = results.filter((res) => res.headers.get("Content-Type") === "application/json");
+  assert.equal(dropped.length, 1);
+  assert.deepEqual(await dropped[0].json(), { dropped: "rate-limited" });
+  restart();
+  assert.deepEqual(await (await send()).json(), { dropped: "rate-limited" });
+  for (const note of [{ type: "followed" }, { type: "reaction" }, { type: "renote", renoteId: "original" }]) {
+    assert.equal((await send(note)).status, 200);
+    assert.equal(calls.at(-1).url, env.DEVIN_WEBHOOK_URL);
+  }
+  assert.equal((await send({ user: { id: "bob" } })).status, 200);
+  assert.equal(state.data.get("daily-rate:2026-12-20:alice"), 10);
+  assert.equal(state.data.get("daily-rate:2026-12-20:bob"), 1);
+  now.mock.mockImplementation(() => midnight);
+  assert.equal((await send()).status, 200);
+  assert.equal(calls.at(-1).url, `${env.MISSKEY_ORIGIN}/api/notes/reactions/create`);
+  let tick;
+  await worker.scheduled(null, relayEnv, { waitUntil: (work) => { tick = work; } });
+  assert.equal((await tick).status, 200);
+  assert.equal(state.data.has("daily-rate:2026-12-20:alice"), false);
+  assert.equal(state.data.has("daily-rate:2026-12-20:bob"), false);
+  assert.equal(state.data.get("daily-rate:2026-12-21:alice"), 1);
+  assert.equal(state.data.get("token"), "ms");
 });
 
 function envWithStreamStub() {
