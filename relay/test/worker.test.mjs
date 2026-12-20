@@ -125,6 +125,22 @@ test("stream keeps the cursor when Devin rejects", async () => {
   assert.equal(state.data.get("lastId"), "a");
 });
 
+test("rejects oversized streamed hook bodies without a length header", async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(64 * 1024 + 1));
+      controller.close();
+    },
+  });
+  const res = await worker.fetch(new Request("https://relay.example.com/", {
+    method: "POST",
+    headers: { "X-Misskey-Hook-Secret": "secret" },
+    body,
+    duplex: "half",
+  }), env);
+  assert.equal(res.status, 413);
+});
+
 test("rejects unsupported hook types without forwarding", async () => {
   const body = JSON.stringify({ server: env.MISSKEY_ORIGIN, type: "note" });
   const res = await hook({ method: "POST", headers: { "X-Misskey-Hook-Secret": "s" }, body });

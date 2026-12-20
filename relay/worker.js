@@ -8,7 +8,7 @@
 // Settings come from wrangler.toml [vars]: DEVIN_WEBHOOK_URL, MISSKEY_ORIGIN, BOT_USERNAME, MISSKEY_WEBHOOK_ID.
 // ADMIN_TOKEN is a Wrangler secret, never a var.
 // Bump CODE_VERSION on every deploy: a Durable Object holding an outbound WebSocket keeps running old code otherwise.
-const CODE_VERSION = "2";
+const CODE_VERSION = "3";
 const STREAM_TYPES = ["reaction"];
 const HOOK_TYPES = new Set(["mention", "reply", "renote", "quote", "followed", "reaction"]);
 const UA = "misskey-devin-relay/1.0";
@@ -46,6 +46,33 @@ async function bearerAuthorized(request, expected) {
   const expectedHash = await crypto.subtle.digest("SHA-256", encoder.encode(expected));
   if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
   return bytesEqual(providedHash, expectedHash);
+}
+
+async function readTextWithLimit(request, maxBytes) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel("body too large");
+      } catch {}
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return "";
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 async function forwardToDevin(cfg, secret, body) {
@@ -310,8 +337,8 @@ export default {
     if (!secret) return new Response("missing secret", { status: 401 });
     const contentLength = Number(request.headers.get("Content-Length") ?? 0);
     if (contentLength > MAX_HOOK_BODY_BYTES) return new Response("body too large", { status: 413 });
-    const body = await request.text();
-    if (new TextEncoder().encode(body).length > MAX_HOOK_BODY_BYTES) return new Response("body too large", { status: 413 });
+    const body = await readTextWithLimit(request, MAX_HOOK_BODY_BYTES);
+    if (body == null) return new Response("body too large", { status: 413 });
     let payload;
     try {
       payload = JSON.parse(body);
