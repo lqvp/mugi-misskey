@@ -79,7 +79,15 @@ function fakeState(initial) {
         if (typeof k === "object") for (const [a, b] of Object.entries(k)) data.set(a, b);
         else data.set(k, v);
       },
+      async getAlarm() {
+        return data.get("alarm") ?? null;
+      },
+      async setAlarm(at) {
+        data.set("alarm", at);
+      },
     },
+    waitUntil() {},
+    abort() {},
   };
 }
 
@@ -171,6 +179,65 @@ test("stream endpoints require the admin bearer token", async () => {
   );
   assert.equal(res.status, 200);
   assert.deepEqual(seen, ["https://relay.example.com/stream/status"]);
+});
+
+
+test("setup resets the cursor behind already queued notifications", async () => {
+  const state = fakeState({ hookSecret: "old-secret", userId: "me", lastId: "z" });
+  const stream = new MisskeyStream(state, env);
+  const originalEnqueue = stream.enqueue.bind(stream);
+  let enqueueCount = 0;
+  let setupEnqueued;
+  const setupIsQueued = new Promise((resolve) => {
+    setupEnqueued = resolve;
+  });
+  stream.enqueue = (task) => {
+    enqueueCount += 1;
+    if (enqueueCount === 2) setupEnqueued();
+    return originalEnqueue(task);
+  };
+
+  let releasePending;
+  const blocker = new Promise((resolve) => {
+    releasePending = resolve;
+  });
+  const pending = stream.enqueue(async () => {
+    await blocker;
+    await stream.advanceCursor("m");
+  });
+
+  let resolveI;
+  const iResponse = new Promise((resolve) => {
+    resolveI = resolve;
+  });
+  const ws = {
+    accept() {},
+    send() {},
+    close() {},
+    addEventListener() {},
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/api/i")) {
+      await iResponse;
+      return Response.json({ id: "me", username: env.BOT_USERNAME, host: null });
+    }
+    if (String(url).endsWith("/streaming")) return { webSocket: ws };
+    if (String(url).endsWith("/api/i/notifications")) return Response.json([]);
+    return new Response("ok", { status: 200 });
+  };
+
+  const setup = stream.fetch(new Request("https://relay.example.com/stream/setup", {
+    method: "POST",
+    body: JSON.stringify({ token: "token", hookSecret: "new-secret", sinceId: "a" }),
+  }));
+  resolveI();
+  await setupIsQueued;
+  releasePending();
+  const res = await setup;
+  await pending;
+
+  assert.equal(res.status, 200);
+  assert.equal(state.data.get("lastId"), "a");
 });
 
 test("stream cursor never moves backwards", async () => {

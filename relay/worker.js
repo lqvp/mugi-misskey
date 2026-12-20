@@ -110,9 +110,9 @@ export class MisskeyStream {
         if (!this.cfg.webhookId) return new Response("missing hookSecret", { status: 400 });
         hookSecret = (await misskeyApi(this.cfg, "i/webhooks/show", token, { webhookId: this.cfg.webhookId })).secret;
       }
-      await this.state.storage.put({ token, hookSecret, userId: me.id });
-      if (typeof sinceId === "string") await this.state.storage.put("lastId", sinceId);
       await this.enqueue(async () => {
+        await this.state.storage.put({ token, hookSecret, userId: me.id });
+        if (typeof sinceId === "string") await this.state.storage.put("lastId", sinceId);
         this.closeSocket();
         await this.ensureConnected();
       });
