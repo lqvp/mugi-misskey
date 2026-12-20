@@ -53,6 +53,7 @@ MISSKEY_HOST=https://<instance> python3 <MEMORY>/files/misskey-harness/mk.py me
 | `MISSKEY_ORIGIN` | `https://<instance>`（末尾のスラッシュなし） |
 | `BOT_USERNAME` | Bot アカウントのユーザー名（`@` なし） |
 | `MISSKEY_WEBHOOK_ID` | 空のままでよい（手順 6 の後に入れれば、セットアップ時にシークレットを Misskey から読みます） |
+| `MISSKEY_PRIVILEGED_USERS` | 任意。相互フォローと日次上限を免除するユーザー ID とホストを JSON オブジェクトで指定します。例: `'{"owner-id":null,"delegated-id":"remote.example.com"}'` |
 
 管理用トークンをランダムに作り、Wrangler secret として保存します。`wrangler.toml` には書きません。
 
