@@ -7,7 +7,7 @@ Misskey のイベントを、数秒で Devin の Automation に届けるため�
 Misskey はシークレットを `X-Misskey-Hook-Secret` ヘッダーで送り、Devin の `webhook:incoming` は `X-Webhook-Secret` ヘッダーでしか受け付けません。Worker はヘッダー名を付け替えて、本文はそのまま `DEVIN_WEBHOOK_URL` に送ります。
 
 - メンション・返信・引用は、Durable Object に保存した Webhook シークレットで先に認証します。Bot 自身と bot フラグの付いた送り主は除外します。
-- 運用者と委任先は、`MISSKEY_PRIVILEGED_USERS` に登録したユーザー ID とホストの両方で判定します。それ以外の送り主には、保存済みの Misskey トークンで相互フォローを確認し、そのユーザーからの通知を日本時間の 0 時を基準に 1 日 10 件まで通します。上限はメンション・返信・引用で共通です。フォローされた通知とリアクションは数えません。毎分の Cron で過去の日のカウンターを削除します。
+- 運用者と委任先は、`MISSKEY_PRIVILEGED_USERS` に登録したユーザー ID とホストの両方で判定します。それ以外の送り主には、保存済みの Misskey トークンで相互フォローを確認し、そのユーザーからの通知を日本時間の 0 時を基準に 1 日 10 件まで通します（`MISSKEY_RATE_LIMIT_EXEMPT_USERS` に登録した送り主は相互フォロー確認をそのまま行いつつ、日次上限の対象外とします）。上限はメンション・返信・引用で共通です。フォローされた通知とリアクションは数えません。毎分の Cron で過去の日のカウンターを削除します。
 - 相互フォローでない相手や上限を超えた通知は、Devin に送らず `👀` も付けません。Misskey が再送しないよう HTTP 200 と理由を返します。関係の取得に失敗した場合は HTTP 503 を返します。
 - Devin がメンション・返信・引用を 2xx で受け付けたら、保存済みのトークンでノートに `👀` を付けます。リアクションに失敗しても Webhook の結果は変えません。
 - POST 以外、シークレットなし、JSON でない本文、64 KiB を超える本文、扱わないイベント種別、`server` が `MISSKEY_ORIGIN` と違うものは拒否します。
@@ -31,7 +31,7 @@ Misskey 本体は `reaction` を Webhook イベントの一覧に載せていま
 
 ## デプロイ
 
-1. `wrangler.toml` の `[vars]` を自分の値にする（[セットアップ手順](../docs/setup-with-devin.md)の手順 5）。`MISSKEY_PRIVILEGED_USERS` は任意で、例は `'{"owner-id":null,"delegated-id":"remote.example.com"}'`。ローカルアカウントのホストには `null` を指定します。
+1. `wrangler.toml` の `[vars]` を自分の値にする（[セットアップ手順](../docs/setup-with-devin.md)の手順 5）。`MISSKEY_PRIVILEGED_USERS` と `MISSKEY_RATE_LIMIT_EXEMPT_USERS` は任意で、例は `'{"owner-id":null,"delegated-id":"remote.example.com"}'`。ローカルアカウントのホストには `null` を指定します。
 2. `npx wrangler deploy`
 3. `npx wrangler secret put ADMIN_TOKEN`（secret の追加は即時デプロイされます）
 4. 初回だけ `/stream/setup` を呼ぶ（手順 7）。

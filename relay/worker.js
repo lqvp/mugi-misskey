@@ -8,7 +8,7 @@
 // Settings come from wrangler.toml [vars]: DEVIN_WEBHOOK_URL, MISSKEY_ORIGIN, BOT_USERNAME, MISSKEY_WEBHOOK_ID.
 // ADMIN_TOKEN is a Wrangler secret, never a var.
 // Bump CODE_VERSION on every deploy: a Durable Object holding an outbound WebSocket keeps running old code otherwise.
-const CODE_VERSION = "4";
+const CODE_VERSION = "5";
 const STREAM_TYPES = ["reaction"];
 const HOOK_TYPES = new Set(["mention", "reply", "renote", "quote", "followed", "reaction"]);
 const NOTE_HOOK_TYPES = new Set(["mention", "reply", "quote"]);
@@ -31,7 +31,12 @@ function config(env) {
     webhookId: env.MISSKEY_WEBHOOK_ID,
     adminToken: env.ADMIN_TOKEN,
     privilegedUsers: new Map(Object.entries(JSON.parse(env.MISSKEY_PRIVILEGED_USERS ?? "{}"))),
+    rateLimitExemptUsers: new Map(Object.entries(JSON.parse(env.MISSKEY_RATE_LIMIT_EXEMPT_USERS ?? "{}"))),
   };
+}
+
+function matchesUserMap(map, user) {
+  return map.has(user.id) && map.get(user.id) === (user.host ?? null);
 }
 
 function bytesEqual(a, b) {
@@ -228,10 +233,12 @@ export class MisskeyStream {
     }
     if (user.isBot === true || user.id === stored.get("userId") ||
         (user.host == null && user.username === this.cfg.botUsername)) return dropHook("bot-or-self");
-    const privileged = this.cfg.privilegedUsers.has(user.id) &&
-      this.cfg.privilegedUsers.get(user.id) === (user.host ?? null);
+    const privileged = matchesUserMap(this.cfg.privilegedUsers, user);
     if (!privileged) {
-      if ((await this.state.storage.get(dailyKey(user.id))) >= DAILY_LIMIT) return dropHook("rate-limited");
+      const rateLimitExempt = matchesUserMap(this.cfg.rateLimitExemptUsers, user);
+      if (!rateLimitExempt && (await this.state.storage.get(dailyKey(user.id))) >= DAILY_LIMIT) {
+        return dropHook("rate-limited");
+      }
       let relation;
       try {
         relation = await misskeyApi(this.cfg, "users/relation", token, { userId: user.id }, AbortSignal.timeout(5_000));
@@ -241,7 +248,7 @@ export class MisskeyStream {
         return new Response("relation check unavailable", { status: 503 });
       }
       if (relation?.isFollowing !== true || relation?.isFollowed !== true) return dropHook("not-mutual");
-      if (!(await this.takeDailySlot(user.id))) return dropHook("rate-limited");
+      if (!rateLimitExempt && !(await this.takeDailySlot(user.id))) return dropHook("rate-limited");
     }
     const res = await relayHook(this.cfg, payload, secret, body);
     if (res.ok) {

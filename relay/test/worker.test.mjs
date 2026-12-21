@@ -179,10 +179,12 @@ test("webhook relay does not depend on the admin token", async () => {
 const defaultActor = { id: "alice", username: "alice", host: null };
 const mutual = [{ isFollowing: true, isFollowed: true }];
 
-function noteRelay({ relation = mutual, relationStatus = 200, ackStatus = 204, configured = true } = {}) {
+function noteRelay({ relation = mutual, relationStatus = 200, ackStatus = 204, configured = true, extraEnv = {} } = {}) {
   const relayEnv = {
     ...env,
     MISSKEY_PRIVILEGED_USERS: JSON.stringify({ owner: null, delegated: "remote.example.com" }),
+    MISSKEY_RATE_LIMIT_EXEMPT_USERS: JSON.stringify({ exempt: "exempt.example.com" }),
+    ...extraEnv,
     STREAM: { idFromName: (name) => name, get: () => stream },
   };
   const state = fakeState(configured ? { hookSecret: "hs", token: "ms", userId: "me" } : {});
@@ -271,6 +273,30 @@ test("privileged accounts bypass quota and relation checks only with the registe
   for (const user of [{ id: "owner", host: "remote.example.com" }, { id: "delegated", host: null }]) {
     assert.deepEqual(await (await send({ user })).json(), { dropped: "not-mutual" });
   }
+});
+
+test("rate-limit-exempt accounts bypass daily quota only with the registered host and still require mutual follow", async () => {
+  const { state, send } = noteRelay();
+  const exemptUser = { id: "exempt", host: "exempt.example.com" };
+  for (let i = 0; i < 11; i++) {
+    assert.equal((await send({ user: exemptUser, id: `e${i}` })).status, 200);
+  }
+  assert.equal(calls.filter(({ url }) => url === env.DEVIN_WEBHOOK_URL).length, 11);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/notes/reactions/create")).length, 11);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/users/relation")).length, 11);
+  assert.equal([...state.data.keys()].some((k) => k.startsWith("daily-rate:")), false);
+
+  const wrongHost = { id: "exempt", host: "other.example.com" };
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await send({ user: wrongHost, id: `w${i}` })).status, 200);
+  }
+  assert.deepEqual(await (await send({ user: wrongHost, id: "w10" })).json(), { dropped: "rate-limited" });
+
+  calls = [];
+  const nonMutual = noteRelay({ relation: [{ isFollowing: true, isFollowed: false }] });
+  assert.deepEqual(await (await nonMutual.send({ user: exemptUser })).json(), { dropped: "not-mutual" });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.endsWith("/users/relation"));
 });
 
 test("shares ten slots across note event types, persists across restart and resets at JST midnight", async (t) => {
