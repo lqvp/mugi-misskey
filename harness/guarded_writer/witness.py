@@ -35,9 +35,14 @@ def run_transition(before, after):
         return new.activated_at is not None and new==replace(old,activated_at=new.activated_at,enabled=True)
     if new == replace(old,enabled=not old.enabled):
         return True
-    return (old.enabled and new.lease is not None and new.last_attempt is not None
-            and (old.last_attempt is None or (new.last_attempt-old.last_attempt).total_seconds()>=3600)
-            and new==replace(old,lease=new.lease,last_attempt=new.last_attempt))
+    if not old.enabled or new.lease is None or new.last_attempt is None:
+        return False
+    delta=(new.last_attempt-old.last_attempt).total_seconds() if old.last_attempt is not None else float('inf')
+    if new.event_keys==old.event_keys:
+        return delta>=3600 and new==replace(old,lease=new.lease,last_attempt=new.last_attempt)
+    added=len(new.event_keys)-len(old.event_keys)
+    return (1<=added<=16 and new.event_keys[:len(old.event_keys)]==old.event_keys and delta>=300
+            and new==replace(old,lease=new.lease,last_attempt=new.last_attempt,event_keys=new.event_keys))
 
 
 def check_transition(before, after):

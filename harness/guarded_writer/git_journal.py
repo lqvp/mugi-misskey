@@ -28,6 +28,8 @@ def serialize(journal):
         data['run'] = dict(asdict(checked.run),
                            activated_at=checked.run.activated_at.isoformat() if checked.run.activated_at else None,
                            last_attempt=checked.run.last_attempt.isoformat() if checked.run.last_attempt else None)
+        if not checked.run.event_keys:
+            del data['run']['event_keys']
     encoded = json.dumps(data,sort_keys=True,separators=(',',':')).encode()
     if len(encoded) > _MAX_BYTES:
         raise Stop('Journal exceeded the maximum supported size')
@@ -54,9 +56,13 @@ def deserialize(encoded):
             return Entry(**dict(row, started_at=started, reconciled_at=ended))
         run=raw.get('run')
         if 'run' in raw:
-            if not isinstance(run,dict) or set(run)!={'boundary','cursor_generation','activated_at','last_attempt','lease','enabled'}:
+            run_fields={'boundary','cursor_generation','activated_at','last_attempt','lease','enabled'}
+            if not isinstance(run,dict) or set(run) not in (run_fields,run_fields|{'event_keys'}):
                 raise ValueError
-            run=RunState(**dict(run,activated_at=datetime.fromisoformat(run['activated_at']) if run['activated_at'] is not None else None,
+            if 'event_keys' in run and (not isinstance(run['event_keys'],list) or not run['event_keys']):
+                raise ValueError
+            run=RunState(**dict(run,event_keys=tuple(run.get('event_keys',())),
+                                activated_at=datetime.fromisoformat(run['activated_at']) if run['activated_at'] is not None else None,
                                 last_attempt=datetime.fromisoformat(run['last_attempt']) if run['last_attempt'] is not None else None))
         return validate_journal(Journal(raw['generation'], datetime.fromisoformat(raw['send_after']),
                                        frozenset(raw['no_repeat']), tuple(load_entry(e) for e in raw['entries']),run))

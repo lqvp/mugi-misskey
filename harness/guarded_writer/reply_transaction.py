@@ -55,6 +55,7 @@ class RunState:
     last_attempt: datetime | None = None
     lease: str | None = None
     enabled: bool = False
+    event_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,10 @@ def validate_journal(journal):
     run=journal.run
     if run is not None and (not isinstance(run,RunState) or not valid_id(run.boundary)
             or type(run.cursor_generation) is not int or run.cursor_generation<1 or type(run.enabled) is not bool
+            or not isinstance(run.event_keys,tuple) or len(run.event_keys)>1024
+            or not all(isinstance(k,str) and re.fullmatch(r'[a-f0-9]{64}',k) for k in run.event_keys)
+            or len(set(run.event_keys))!=len(run.event_keys)
+            or (run.event_keys and run.last_attempt is None)
             or (run.activated_at is not None and (not aware(run.activated_at) or run.activated_at<journal.send_after))
             or (run.enabled and run.activated_at is None)
             or (run.lease is not None and (not isinstance(run.lease,str) or re.fullmatch(r'[a-f0-9]{32}',run.lease) is None

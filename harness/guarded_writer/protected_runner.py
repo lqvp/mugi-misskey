@@ -1,6 +1,7 @@
 """Use the same protected signed ref for cursor, activation floor and sticky execution lease."""
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import re
 import secrets
 
 from .reply_transaction import RunState, Stop, advance, aware, valid_id, validate_journal
@@ -64,9 +65,30 @@ def retire_lease_with_writer_stopped(store, *, disabled_proof, now, api=None, de
     return after.run
 
 
+@dataclass(frozen=True)
+class Signal:
+    digest: str
+    received_at: object
+
+
+def event_keys(signals, run, now):
+    if not isinstance(signals,tuple) or not 1<=len(signals)<=16:
+        raise Stop('Invalid signal batch')
+    for s in signals:
+        if (not isinstance(s,Signal) or not isinstance(s.digest,str) or re.fullmatch(r'[0-9a-f]{64}',s.digest) is None
+                or not aware(s.received_at) or not run.activated_at < s.received_at <= now
+                or (now-s.received_at).total_seconds()>1200):
+            raise Stop('Signal is stale, invalid, or not in the active period')
+    new=tuple(dict.fromkeys(s.digest for s in signals if s.digest not in run.event_keys))
+    if len(run.event_keys)+len(new)>1024:
+        raise Stop('Durable signal history is full; do not prune or restart it')
+    return new
+
+
 class ProtectedRunner:
-    def __init__(self, store):
+    def __init__(self, store, *, event_signals=None):
         self.store=store
+        self.event_signals=event_signals
         self.claim=None
         self.cursor=LeasedCursor(self)
         self.journal=LeasedJournal(self)
@@ -85,14 +107,22 @@ class ProtectedRunner:
             raise Stop('Signed runtime state is not initialized')
         if run.lease is not None or any(e.state=='pending' for e in state.entries):
             raise Stop('A prior run or send is unresolved; no automatic takeover')
-        if (not run.enabled or now<run.activated_at
-                or (run.last_attempt is not None and (now-run.last_attempt).total_seconds()<3600)):
+        if not run.enabled or now<run.activated_at:
+            yield False
+            return
+        added=() if self.event_signals is None else event_keys(self.event_signals,run,now)
+        if self.event_signals is not None and not added:
+            yield False
+            return
+        spacing=3600 if self.event_signals is None else 300
+        if run.last_attempt is not None and (now-run.last_attempt).total_seconds()<spacing:
             yield False
             return
         if self.claim is not None:
             raise Stop('A runner instance cannot hold overlapping claims')
         claim=secrets.token_hex(16)
-        held=replace(state,generation=state.generation+1,run=replace(run,lease=claim,last_attempt=now))
+        held=replace(state,generation=state.generation+1,run=replace(run,lease=claim,last_attempt=now,
+                                                                    event_keys=run.event_keys+added))
         advance(self.store,state,held)
         self.claim=claim
         try:
