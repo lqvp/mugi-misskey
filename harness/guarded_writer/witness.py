@@ -26,7 +26,28 @@ def run_transition(before, after):
         return False
     if old is None:
         return before.generation==1 and not before.entries and new==RunState(new.boundary)
+    if (old.conversation_started is None and new.conversation_started is not None and old.enabled
+            and old.lease is None and new==replace(old,conversation_started=new.conversation_started)):
+        return True
+    if new.conversation_started!=old.conversation_started:
+        return False
     if old.lease is not None:
+        p, q = old.conversation, new.conversation
+        if p is None and q is not None:
+            return old.conversation_started is not None and q.decision_digest is None and new == replace(old,conversation=q)
+        if p is not None:
+            if p.decision_digest is None and q is not None and q.decision_digest is not None:
+                age=(new.last_attempt-old.last_attempt).total_seconds()
+                return (0<=age<=600 and q==replace(p,decision_digest=q.decision_digest,reply_text_digest=q.reply_text_digest)
+                        and new==replace(old,conversation=q,last_attempt=new.last_attempt))
+            if new==replace(old,lease=None,enabled=False,conversation=None):
+                return True  # Operator reconciliation path, never a timeout takeover.
+            if p.decision_digest is None:
+                return False
+            if new==replace(old,lease=None,conversation=None):
+                return True  # Verified finisher, e.g. budget deferral without cursor advance.
+            return (old.boundary!=p.notification_id and new==replace(old,boundary=p.notification_id,
+                    cursor_generation=old.cursor_generation+1))
         if new == replace(old,lease=None) or new == replace(old,lease=None,enabled=False):
             return True
         return (new.boundary!=old.boundary and new==replace(old,boundary=new.boundary,
@@ -53,12 +74,24 @@ def check_transition(before, after):
         return False
     if before.run != after.run:
         return run_transition(before,after)
-    if before.run is not None and before.run.lease is None:
-        return False
+    if before.run is not None:
+        r=before.run
+        if (r.lease is None or (r.conversation_started is not None and r.conversation is None)
+                or (r.conversation is not None and r.conversation.decision_digest is None)):
+            return False
     prior = [index for index, item in enumerate(before.entries) if item.state == 'pending']
     if len(prior) > 1:
         return False
     if not prior:
+        p=before.run.conversation if before.run is not None else None
+        if p is not None:
+            if len(after.entries)!=len(before.entries)+1:
+                return False
+            e=after.entries[-1]
+            if ((e.note_id,e.actor_id,e.bot_id,e.local_only)!=(p.note_id,p.actor_id,p.bot_id,p.local_only)
+                    or (e.action=='ack' and not p.local_only)
+                    or (e.action=='reply' and (p.reply_text_digest is None or e.text_digest!=p.reply_text_digest))):
+                return False
         return (len(after.entries) == len(before.entries) + 1
                 and after.entries[:-1] == before.entries and after.entries[-1].state == 'pending'
                 and after.entries[-1].note_id not in before.no_repeat and after.entries[-1].reply_id is None

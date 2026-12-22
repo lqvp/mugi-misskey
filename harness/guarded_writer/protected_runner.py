@@ -60,7 +60,7 @@ def retire_lease_with_writer_stopped(store, *, disabled_proof, now, api=None, de
     state=journal_state(store)
     if any(entry.state=='pending' for entry in state.entries) or state.run.lease!=expected:
         raise Stop('Pending send or lease remains unresolved')
-    after=replace(state,generation=state.generation+1,run=replace(state.run,lease=None,enabled=False))
+    after=replace(state,generation=state.generation+1,run=replace(state.run,lease=None,enabled=False,conversation=None))
     advance(store,state,after)
     return after.run
 
@@ -130,6 +130,10 @@ class ProtectedRunner:
             end=self.checked()
             if any(e.state=='pending' for e in end.entries):
                 raise Stop('A prior send is unresolved; keep the signed lease')
+            if end.run.conversation is not None:
+                if end.run.conversation.decision_digest is not None:
+                    raise Stop('Unexpected concurrent conversation finisher')
+                return  # Deliberately keep the signed claim until the designated completion.
             clear=replace(end,generation=end.generation+1,run=replace(end.run,lease=None))
             advance(self.store,end,clear)
         finally:

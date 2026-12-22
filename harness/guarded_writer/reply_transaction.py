@@ -48,6 +48,21 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class ConversationPhase:
+    note_id: str
+    notification_id: str
+    actor_id: str
+    bot_id: str
+    event_kind: str
+    event_at: datetime
+    fingerprint: str
+    pages: int
+    local_only: bool
+    decision_digest: str | None = None
+    reply_text_digest: str | None = None
+
+
+@dataclass(frozen=True)
 class RunState:
     boundary: str
     cursor_generation: int = 1
@@ -56,6 +71,8 @@ class RunState:
     lease: str | None = None
     enabled: bool = False
     event_keys: tuple[str, ...] = ()
+    conversation: ConversationPhase | None = None
+    conversation_started: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +135,23 @@ def validate_journal(journal):
             or (run.last_attempt is not None and (not aware(run.last_attempt) or run.activated_at is None
                                                 or run.last_attempt<run.activated_at))):
         raise Stop('Journal runtime state cannot be verified')
+    if run is not None and run.conversation_started is not None:
+        if (not aware(run.conversation_started) or run.activated_at is None
+                or run.conversation_started<=run.activated_at):
+            raise Stop('Invalid conversation policy floor')
+    if run is not None and run.conversation is not None:
+        p=run.conversation
+        if (not isinstance(p,ConversationPhase) or run.lease is None or not run.enabled
+                or not all(map(valid_id,(p.note_id,p.notification_id,p.actor_id,p.bot_id))) or p.actor_id==p.bot_id
+                or p.event_kind not in ('mention','reply') or not aware(p.event_at)
+                or not aware(run.conversation_started) or not run.conversation_started < p.event_at <= run.last_attempt
+                or type(p.pages) is not int or not 1<=p.pages<=3 or type(p.local_only) is not bool
+                or not isinstance(p.fingerprint,str) or re.fullmatch(r'[a-f0-9]{64}',p.fingerprint) is None
+                or (p.decision_digest is not None and (not isinstance(p.decision_digest,str)
+                         or re.fullmatch(r'[a-f0-9]{64}',p.decision_digest) is None))
+                or (p.reply_text_digest is not None and (p.decision_digest is None or not isinstance(p.reply_text_digest,str)
+                         or re.fullmatch(r'[a-f0-9]{64}',p.reply_text_digest) is None))):
+            raise Stop('Conversation staging state is invalid')
     keys = set()
     for entry in journal.entries:
         if (not isinstance(entry, Entry) or not valid_id(entry.note_id) or (entry.action, entry.note_id) in keys

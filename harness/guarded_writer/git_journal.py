@@ -9,7 +9,7 @@ import secrets
 import subprocess
 import tempfile
 
-from .reply_transaction import Entry, Journal, RunState, Stop, validate_journal
+from .reply_transaction import ConversationPhase, Entry, Journal, RunState, Stop, validate_journal
 from .witness import HistoryWitness, check_transition
 
 
@@ -30,6 +30,14 @@ def serialize(journal):
                            last_attempt=checked.run.last_attempt.isoformat() if checked.run.last_attempt else None)
         if not checked.run.event_keys:
             del data['run']['event_keys']
+        if checked.run.conversation_started is None:
+            del data['run']['conversation_started']
+        else:
+            data['run']['conversation_started']=checked.run.conversation_started.isoformat()
+        if checked.run.conversation is None:
+            del data['run']['conversation']
+        else:
+            data['run']['conversation']['event_at']=checked.run.conversation.event_at.isoformat()
     encoded = json.dumps(data,sort_keys=True,separators=(',',':')).encode()
     if len(encoded) > _MAX_BYTES:
         raise Stop('Journal exceeded the maximum supported size')
@@ -57,11 +65,17 @@ def deserialize(encoded):
         run=raw.get('run')
         if 'run' in raw:
             run_fields={'boundary','cursor_generation','activated_at','last_attempt','lease','enabled'}
-            if not isinstance(run,dict) or set(run) not in (run_fields,run_fields|{'event_keys'}):
+            if not isinstance(run,dict) or not run_fields <= set(run) <= run_fields|{'event_keys','conversation','conversation_started'}:
                 raise ValueError
             if 'event_keys' in run and (not isinstance(run['event_keys'],list) or not run['event_keys']):
                 raise ValueError
-            run=RunState(**dict(run,event_keys=tuple(run.get('event_keys',())),
+            phase=run.get('conversation')
+            if 'conversation' in run:
+                if not isinstance(phase,dict) or set(phase)!={'note_id','notification_id','actor_id','bot_id','event_kind','event_at','fingerprint','pages','local_only','decision_digest','reply_text_digest'}:
+                    raise ValueError
+                phase=ConversationPhase(**dict(phase,event_at=datetime.fromisoformat(phase['event_at'])))
+            floor=datetime.fromisoformat(run['conversation_started']) if 'conversation_started' in run else None
+            run=RunState(**dict(run,event_keys=tuple(run.get('event_keys',())),conversation=phase,conversation_started=floor,
                                 activated_at=datetime.fromisoformat(run['activated_at']) if run['activated_at'] is not None else None,
                                 last_attempt=datetime.fromisoformat(run['last_attempt']) if run['last_attempt'] is not None else None))
         return validate_journal(Journal(raw['generation'], datetime.fromisoformat(raw['send_after']),
