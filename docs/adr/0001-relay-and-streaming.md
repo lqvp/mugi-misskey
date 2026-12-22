@@ -1,5 +1,7 @@
 # ADR 0001: Webhook と streaming をリレー経由で Devin Automation に流す
 
+> Devin 版の参考資料です。記載の設定・コマンド・権限は現行運用にそのまま適用しません。[現行プレイブック](../../social/CURRENT-PLAYBOOK.md)を参照してください。
+
 - 状態: 採用
 
 ## 背景

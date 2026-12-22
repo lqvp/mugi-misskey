@@ -1,5 +1,7 @@
 # Devin Automation の設定
 
+> Devin 版の参考資料です。記載の設定・コマンド・権限は現行運用にそのまま適用しません。[現行プレイブック](../social/CURRENT-PLAYBOOK.md)を参照してください。
+
 むぎが使っている 3 本の Automation です。どれもアクションは `message_session` で、`target_bot_id` に Bot の ID を指定し、`auto_create: false` にしています。こうすると、毎回新しいセッションを作らずに Bot 本体の会話へ届きます。
 
 作るときは、Bot に「automations/README.md の 3 本を作って」と頼むのが簡単です（Devin の `managing-automations` スキルで作れます）。プロンプトの `<MEMORY>` は Bot のメモリフォルダ、`<BOT>` は Bot の名前、`<OWNER>` は運用者の名前、`<OWNER_ACCOUNT>` はそのローカルアカウント（`@` 付き）、`<OWNER_USER_ID>` はそのローカルユーザーの id（通知の `user.id` で調べられる）、`<INSTANCE>` は Misskey のホスト名に置き換えます。トークンは exec の `env` で `MISSKEY_TOKEN=secret:...:MISSKEY_TOKEN` のように参照し、プロンプトに値を書きません。
