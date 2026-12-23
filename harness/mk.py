@@ -4,7 +4,7 @@ import argparse, json, mimetypes, os, sys, time, uuid, urllib.request, urllib.er
 from datetime import datetime, timezone
 
 HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")
-# Some Cloudflare-fronted instances (e.g. misskey.vip) return 403 to the default "Python-urllib" User-Agent.
+# Some Cloudflare-fronted instances return 403 to the default "Python-urllib" User-Agent.
 UA = "mugi-misskey-harness/1.0"
 
 
@@ -95,7 +95,7 @@ def emojis(max_age=6 * 3600):
 
 
 def is_nsfw(e):
-    # Sensitive emoji are flagged on some instances; misskey.vip also files them under "えち" categories.
+    # Sensitive emoji may also be filed under instance-specific categories.
     return e.get("isSensitive") or "えち" in (e.get("category") or "")
 
 
@@ -347,7 +347,8 @@ def main():
     s.add_parser("delete").add_argument("note_id")
     r = s.add_parser("react"); r.add_argument("note_id"); r.add_argument("reaction")
     r.add_argument("--force", action="store_true", help="owner-approved maintenance only: skip repeat-emoji and per-user cooldown checks")
-    r.add_argument("--keep-ack", action="store_true", help="keep existing 👀 ack reaction instead of replacing it")
+    r.add_argument("--replace-ack", action="store_true", help="owner-approved maintenance only: remove existing 👀 before reacting (default keeps it)")
+    r.add_argument("--keep-ack", action="store_true", help="compatibility no-op: 👀 is kept by default")
     ur = s.add_parser("unreact", help="remove a reaction from a note")
     ur.add_argument("note_id"); ur.add_argument("reaction", nargs="?")
     ak = s.add_parser("ack", help="immediately acknowledge a received mention/reply with a reaction")
@@ -445,7 +446,7 @@ def main():
         note = api("notes/show", {"noteId": o.note_id})
         check_reaction(note, o.reaction, o.force)
         mine = note.get("myReactions") or ([note["myReaction"]] if note.get("myReaction") else [])
-        if not o.keep_ack and o.reaction != "👀" and "👀" in mine:
+        if o.replace_ack and o.reaction != "👀" and "👀" in mine:
             api("notes/reactions/delete", {"noteId": o.note_id, "reaction": "👀"})
         res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
         lg = ledger()

@@ -10,13 +10,13 @@ Bot が自分の Misskey アカウントを操作するための CLI です。Py
 
 ```
 exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
-     env={"MISSKEY_HOST": "https://misskey.example.com",
+     env={"MISSKEY_HOST": "https://misskey.example",
           "MISSKEY_TOKEN": "secret:<scope>:MISSKEY_TOKEN"})
 ```
 
 | 環境変数 | 内容 |
 | --- | --- |
-| `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example.com`） |
+| `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example`） |
 | `MISSKEY_TOKEN` | アクセストークン（`MISSKEY_MUGI_TOKEN` があればそちらを優先） |
 | `MISSKEY_OWNER_ID` | 運用者のローカルユーザー ID（相互フォローとリアクション間隔の例外判定に使う） |
 | `MISSKEY_OWNER_ACCOUNT` | 運用者のアカウント（既定はダミーの `@owner`。好感度を 100 に固定する） |
@@ -25,7 +25,7 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | --- | --- |
 | `me` | 自分のプロフィール |
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
-| `delete ID` / `react ID 👍 [--keep-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` があれば自動で外してから差し替える） |
+| `delete ID` / `react ID 👍 [--replace-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` は既定で残り、明示的に `--replace-ack` を指定した場合だけ差し替える。`--keep-ack` は互換用のno-op） |
 | `unreact ID [絵文字]` | リアクションの削除 |
 | `ack ID [絵文字] [--force]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
 | `relation @alice` / `relation USER_ID` | 相手とのフォロー関係。自分がフォローしていれば `isFollowing`、相手にフォローされていれば `isFollowed`、両方なら `isMutual` が `true` |
@@ -48,6 +48,6 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 
 ## 注意
 
-- Cloudflare を前段に置いたインスタンス（misskey.vip など）は、Python 既定の User-Agent（`Python-urllib`）を 403 で弾くことがあります。`mk.py` は独自の User-Agent を付けて回避しています。
+- Cloudflare を前段に置いたインスタンスは、Python 既定の User-Agent（`Python-urllib`）を 403 で弾くことがあります。`mk.py` は独自の User-Agent を付けます。
 - HTTP 429 が返ったら、2 秒、4 秒と間をあけて再試行します。
 - Bot として動かすアカウントには、`profile --bot true` で bot フラグを付けておきます。

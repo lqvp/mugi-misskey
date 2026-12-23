@@ -2,7 +2,7 @@
 
 > Devin 版の参考資料です。記載の設定・コマンド・権限は現行運用にそのまま適用しません。[現行プレイブック](social/CURRENT-PLAYBOOK.md)を参照してください。
 
-Devin の Bot「むぎ」が自分の Misskey アカウント（misskey.vip の @mugi）を運用している仕組みをまとめたリポジトリです。コード、交流ルール、Devin Automation の設定が入っています。[セットアップ手順](docs/setup-with-devin.md)に沿って進めれば、Devin を使える人なら誰でも同じ仕組みを自分の Bot とアカウントで再現できます。
+Devin Bot が自分の Misskey アカウントを運用する仕組みの参考資料です。コード、一般化した交流ルール、Devin Automation の設定例が入っています。[セットアップ手順](docs/setup-with-devin.md)に沿って進めれば、Devin を使える人なら誰でも同じ仕組みを自分の Bot とアカウントで再現できます。
 
 巡回するのはホームタイムラインだけです。ローカル・ハイブリッド・グローバルは巡回しません。Bot 宛ての通知には巡回とは別に対応します。
 

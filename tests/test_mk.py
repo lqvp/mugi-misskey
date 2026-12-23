@@ -309,15 +309,17 @@ class SocialGuards(unittest.TestCase):
             ])
             self.assertEqual(json.loads(stdout.getvalue()), expected)
 
-    def test_react_replaces_existing_ack_unless_keep_ack(self):
+    def test_react_keeps_existing_ack_unless_replace_ack(self):
         note_multi = {"user": {"id": "u1", "host": None}, "myReactions": ["👀"]}
         note_single = {"user": {"id": "u1", "host": None}, "myReaction": "👀"}
         empty_lg = {"replied": [], "reactions": [], "pending_replies": []}
 
-        for label, note_obj, extra_args, expect_delete in (
-            ("multi-reaction removes ack", note_multi, [], True),
-            ("single-reaction removes ack", note_single, [], True),
-            ("keep-ack preserves ack", note_multi, ["--keep-ack"], False),
+        for label, note_obj, reaction, extra_args, expect_delete in (
+            ("default keeps ack", note_multi, "👍", [], False),
+            ("compat keep-ack keeps ack", note_multi, "👍", ["--keep-ack"], False),
+            ("explicit replace removes ack", note_multi, "👍", ["--replace-ack"], True),
+            ("explicit replace removes single ack", note_single, "👍", ["--replace-ack"], True),
+            ("replace does not delete when reacting with ack", note_multi, "👀", ["--replace-ack"], False),
         ):
             with self.subTest(label=label):
                 calls = []
@@ -329,13 +331,13 @@ class SocialGuards(unittest.TestCase):
                 with patch.object(mk, "api", side_effect=fake_api), \
                      patch.object(mk, "ledger", return_value=dict(empty_lg)), \
                      patch.object(mk, "_save"), \
-                     patch("sys.argv", ["mk.py", "react", "note-1", "👍", *extra_args]), \
+                     patch("sys.argv", ["mk.py", "react", "note-1", reaction, *extra_args]), \
                      patch("sys.stdout", new_callable=io.StringIO):
                     mk.main()
                 expected = [("notes/show", {"noteId": "note-1"})]
                 if expect_delete:
                     expected.append(("notes/reactions/delete", {"noteId": "note-1", "reaction": "👀"}))
-                expected.append(("notes/reactions/create", {"noteId": "note-1", "reaction": "👍"}))
+                expected.append(("notes/reactions/create", {"noteId": "note-1", "reaction": reaction}))
                 self.assertEqual(calls, expected)
 
     def test_unreact_deletes_reaction_with_or_without_emoji(self):
