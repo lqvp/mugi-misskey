@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Misskey CLI harness (stdlib only). Token: env MISSKEY_MUGI_TOKEN (or MISSKEY_TOKEN)."""
+"""Misskey CLI harness (stdlib only). Token: env MISSKEY_TOKEN."""
 import argparse, json, mimetypes, os, sys, time, uuid, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")
 # Some Cloudflare-fronted instances return 403 to the default "Python-urllib" User-Agent.
-UA = "mugi-misskey-harness/1.0"
+UA = "misskey-harness/1.0"
 
 
 def token():
-    t = os.environ.get("MISSKEY_MUGI_TOKEN") or os.environ.get("MISSKEY_TOKEN")
+    t = os.environ.get("MISSKEY_TOKEN")
     if not t:
-        sys.exit("error: set MISSKEY_MUGI_TOKEN (bind the token secret in exec env, never write it to a file)")
+        sys.exit("error: set MISSKEY_TOKEN through the execution environment; never write it to a file")
     return t
 
 
@@ -24,57 +24,95 @@ class ApiError(SystemExit):
         self.error_code = error_code
 
 
-def _send(req, retries=3, retry_network=False):
-    for i in range(retries):
+def _send(req):
+    """Send one request only; an ambiguous POST result must never be retried automatically."""
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read()
+            return json.loads(body) if body else None
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        error_code = None
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                body = r.read()
-                return json.loads(body) if body else None
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "replace")
-            if e.code == 429 and i < retries - 1:
-                time.sleep(2 ** (i + 1))
-                continue
-            error_code = None
-            try:
-                parsed = json.loads(body)
-                err = parsed.get("error", body) if isinstance(parsed, dict) else body[:500]
-                if isinstance(err, dict):
-                    error_code = err.get("code")
-            except ValueError:
-                err = body[:500]
-            raise ApiError(f"HTTP {e.code} {req.full_url}: {json.dumps(err, ensure_ascii=False)}",
-                           status=e.code, error_code=error_code)
-        except (urllib.error.URLError, TimeoutError) as e:
-            if retry_network and i < retries - 1:
-                time.sleep(2 ** (i + 1))
-                continue
-            raise ApiError(f"network error {req.full_url}: {e}") from e
+            parsed = json.loads(body)
+            err = parsed.get("error", body) if isinstance(parsed, dict) else body[:500]
+            if isinstance(err, dict):
+                error_code = err.get("code")
+        except ValueError:
+            err = body[:500]
+        raise ApiError(f"HTTP {e.code} {req.full_url}: {json.dumps(err, ensure_ascii=False)}",
+                       status=e.code, error_code=error_code)
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise ApiError(f"network error {req.full_url}: {e}") from e
 
 
 READ_ENDPOINTS = {
     "emojis", "i", "i/notifications", "notes/show", "notes/timeline",
     "users/relation", "users/show", "users/notes",
 }
+WRITE_ENDPOINT_SCOPES = {
+    "notes/create": {"post", "reply", "renote"},
+    "notes/delete": {"delete"},
+    "notes/reactions/create": {"react", "ack"},
+    "notes/reactions/delete": {"react", "unreact"},
+    "following/create": {"follow"},
+    "following/delete": {"unfollow"},
+    "i/update": {"profile"},
+    "i/pin": {"profile"},
+}
+READ_BUDGET = 8
+NOTIFICATION_PAGE_BUDGET = 3
+PAGE_LIMIT = 30
+_read_calls = 0
+_notification_pages = 0
 
 
-def api(endpoint, params=None, auth=True):
-    """POST /api/<endpoint> with JSON params; returns the decoded response."""
+def require_write(scope):
+    """Require an explicitly configured, narrow scope for a write operation."""
+    scopes = {x.strip() for x in os.environ.get("MISSKEY_WRITE_SCOPE", "").split(",") if x.strip()}
+    if scope not in scopes:
+        sys.exit(f"refused: Misskey writes are disabled; explicit approval is required for scope '{scope}'")
+
+
+def api(endpoint, params=None, auth=True, write_scope=None):
+    """POST /api/<endpoint>; direct calls are read-only unless a reviewed writer supplies a scope."""
+    global _read_calls, _notification_pages
     endpoint = endpoint.lstrip("/")
-    if endpoint.split("?", 1)[0].rstrip("/") in {
+    if any(c in endpoint for c in ("?", "#", "\\")) or any(p in (".", "..") for p in endpoint.split("/")):
+        sys.exit("refused: malformed API endpoint")
+    endpoint = endpoint.rstrip("/")
+    if endpoint in {
         "notes/local-timeline", "notes/hybrid-timeline", "notes/global-timeline",
     }:
         sys.exit("refused: only the home timeline may be read")
+    if endpoint in READ_ENDPOINTS:
+        if _read_calls >= READ_BUDGET:
+            sys.exit(f"refused: read budget of {READ_BUDGET} API calls reached")
+        if endpoint == "i/notifications":
+            if _notification_pages >= NOTIFICATION_PAGE_BUDGET:
+                sys.exit(f"refused: notification page budget of {NOTIFICATION_PAGE_BUDGET} reached")
+            _notification_pages += 1
+        _read_calls += 1
+    else:
+        allowed_scopes = WRITE_ENDPOINT_SCOPES.get(endpoint, set())
+        if write_scope is None or write_scope not in allowed_scopes:
+            sys.exit("refused: direct API calls are read-only; use a reviewed command with an approved write scope")
+        require_write(write_scope)
     data = dict(params or {})
+    if endpoint in {"i/notifications", "notes/timeline", "users/notes"}:
+        try:
+            data["limit"] = min(PAGE_LIMIT, max(1, int(data.get("limit", 20))))
+        except (TypeError, ValueError):
+            sys.exit("refused: invalid page limit")
     headers = {"Content-Type": "application/json", "User-Agent": UA}
     if auth:
         headers["Authorization"] = "Bearer " + token()
     req = urllib.request.Request(f"{HOST}/api/{endpoint}",
                                  data=json.dumps(data).encode(), headers=headers, method="POST")
-    return _send(req, retry_network=endpoint in READ_ENDPOINTS)
+    return _send(req)
 
 
-EMOJI_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "mugi-misskey-emojis.json")
+EMOJI_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "misskey-emojis.json")
 
 
 def emojis(max_age=6 * 3600):
@@ -152,6 +190,12 @@ def ledger():
     lg.setdefault("reactions", [])
     lg.setdefault("pending_replies", [])
     return lg
+
+
+def check_duplicate_reaction(note_id, reaction):
+    """Never repeat a reaction already present in the local ledger, even with --force."""
+    if any(r.get("note") == note_id and r.get("emoji") == reaction for r in ledger()["reactions"]):
+        sys.exit(f"refused: reaction {reaction} is already recorded for note {note_id}")
 
 
 def check_reaction(note, reaction, force):
@@ -264,6 +308,7 @@ def multipart_quote(value):
 
 def upload(path, name=None, folder_id=None, sensitive=False, comment=None):
     """Upload a local file to the drive (drive/files/create); returns the DriveFile."""
+    require_write("upload")
     b = uuid.uuid4().hex
     fields = {"name": name or os.path.basename(path), "isSensitive": str(sensitive).lower()}
     if folder_id:
@@ -328,10 +373,10 @@ def out(obj, raw):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Misskey harness")
+    p = argparse.ArgumentParser(description="Misskey harness (read-only by default; writes require an approved MISSKEY_WRITE_SCOPE)")
     p.add_argument("--raw", action="store_true", help="print raw JSON")
     s = p.add_subparsers(dest="cmd", required=True)
-    a = s.add_parser("api", help="owner-approved maintenance only: call any endpoint: api <endpoint> [json|@file]")
+    a = s.add_parser("api", help="read-only allowlisted endpoint: api <endpoint> [json|@file]")
     a.add_argument("endpoint"); a.add_argument("params", nargs="?", default="{}")
     a.add_argument("--noauth", action="store_true")
     s.add_parser("me")
@@ -408,6 +453,8 @@ def main():
             res = {k: res.get(k) for k in ("id", "username", "name", "description", "avatarUrl", "bannerUrl",
                                            "fields", "isBot", "notesCount", "followersCount", "followingCount")}
     elif o.cmd == "note":
+        write_scope = "reply" if o.reply else "renote" if o.renote else "post"
+        require_write(write_scope)
         prm = {"visibility": o.visibility}
         if o.text is not None:
             prm["text"] = sys.stdin.read() if o.text == "-" else o.text
@@ -429,7 +476,7 @@ def main():
         if o.file: prm["fileIds"] = [fid(f) for f in o.file]
         if o.to: prm["visibleUserIds"] = [resolve_user(x)["id"] for x in o.to]
         if o.local_only: prm["localOnly"] = True
-        res = api("notes/create", prm)["createdNote"]
+        res = api("notes/create", prm, write_scope=write_scope)["createdNote"]
         if o.reply:
             lg = ledger()
             lg["replied"] = (lg["replied"] + [o.reply])[-1000:]
@@ -441,28 +488,33 @@ def main():
         if not o.raw:
             res = {"id": res["id"], "url": f"{HOST}/notes/{res['id']}"}
     elif o.cmd == "delete":
-        res = api("notes/delete", {"noteId": o.note_id}) or {"ok": True}
+        require_write("delete")
+        res = api("notes/delete", {"noteId": o.note_id}, write_scope="delete") or {"ok": True}
     elif o.cmd == "react":
+        require_write("react")
         note = api("notes/show", {"noteId": o.note_id})
         check_reaction(note, o.reaction, o.force)
+        check_duplicate_reaction(o.note_id, o.reaction)
         mine = note.get("myReactions") or ([note["myReaction"]] if note.get("myReaction") else [])
         if o.replace_ack and o.reaction != "👀" and "👀" in mine:
-            api("notes/reactions/delete", {"noteId": o.note_id, "reaction": "👀"})
-        res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
+            api("notes/reactions/delete", {"noteId": o.note_id, "reaction": "👀"}, write_scope="react")
+        res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}, write_scope="react") or {"ok": True}
         lg = ledger()
         lg["reactions"] = (lg["reactions"] + [{"t": time.time(), "emoji": o.reaction, "user": note["user"]["id"],
                                                "note": o.note_id}])[-200:]
         _save(LEDGER, lg)
     elif o.cmd == "unreact":
+        require_write("unreact")
         prm = {"noteId": o.note_id}
         if o.reaction:
             prm["reaction"] = o.reaction
-        res = api("notes/reactions/delete", prm) or {"ok": True}
+        res = api("notes/reactions/delete", prm, write_scope="unreact") or {"ok": True}
     elif o.cmd == "ack":
+        require_write("ack")
         author = api("notes/show", {"noteId": o.note_id})["user"]
         if not o.force and not is_master(author) and not is_mutual(user_relation(author["id"])):
             sys.exit("refused: sender is not a mutual follow (use --force to override)")
-        res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}) or {"ok": True}
+        res = api("notes/reactions/create", {"noteId": o.note_id, "reaction": o.reaction}, write_scope="ack") or {"ok": True}
     elif o.cmd == "relation":
         uid = resolve_user(o.target)["id"] if o.target.startswith("@") else o.target
         rel = user_relation(uid)
@@ -514,8 +566,10 @@ def main():
                                                   "followersCount", "notesCount")}, ensure_ascii=False, indent=2))
         res = api("users/notes", {"userId": u["id"], "limit": o.n})
     elif o.cmd in ("follow", "unfollow"):
+        write_scope = o.cmd
+        require_write(write_scope)
         uid = resolve_user(o.acct)["id"]
-        res = api("following/create" if o.cmd == "follow" else "following/delete", {"userId": uid})
+        res = api("following/create" if o.cmd == "follow" else "following/delete", {"userId": uid}, write_scope=write_scope)
         if not o.raw:
             res = {"ok": True, "user": o.acct}
     elif o.cmd == "upload":
@@ -523,6 +577,9 @@ def main():
         if not o.raw:
             res = {"id": res["id"], "url": res["url"]}
     elif o.cmd == "profile":
+        if any((o.name is not None, o.bio is not None, o.location is not None, o.avatar,
+                o.banner, o.field, o.bot, o.pin)):
+            require_write("profile")
         prm = {}
         if o.name is not None: prm["name"] = o.name
         if o.bio is not None: prm["description"] = o.bio
@@ -532,9 +589,9 @@ def main():
         if o.field: prm["fields"] = [dict(zip(("name", "value"), f.split("=", 1))) for f in o.field]
         if o.bot: prm["isBot"] = o.bot == "true"
         if prm:
-            res = api("i/update", prm)
+            res = api("i/update", prm, write_scope="profile")
         if o.pin:
-            res = api("i/pin", {"noteId": o.pin})
+            res = api("i/pin", {"noteId": o.pin}, write_scope="profile")
         if not prm and not o.pin:
             sys.exit("nothing to update")
         if not o.raw:

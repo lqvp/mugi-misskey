@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -8,6 +9,21 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("mk", pathlib.Path(__file__).parent.parent / "harness" / "mk.py")
 mk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mk)
+
+
+_OLD_WRITE_SCOPE = os.environ.get("MISSKEY_WRITE_SCOPE")
+
+
+def setUpModule():
+    # Existing command-flow tests are offline and explicitly grant test-only scopes.
+    os.environ["MISSKEY_WRITE_SCOPE"] = "post,reply,renote,delete,react,unreact,ack,follow,unfollow,profile,upload"
+
+
+def tearDownModule():
+    if _OLD_WRITE_SCOPE is None:
+        os.environ.pop("MISSKEY_WRITE_SCOPE", None)
+    else:
+        os.environ["MISSKEY_WRITE_SCOPE"] = _OLD_WRITE_SCOPE
 
 
 class WithMention(unittest.TestCase):
@@ -67,7 +83,7 @@ class IsNsfw(unittest.TestCase):
 class Token(unittest.TestCase):
     def test_missing_token_exits(self):
         env = mk.os.environ
-        saved = {k: env.pop(k) for k in ("MISSKEY_MUGI_TOKEN", "MISSKEY_TOKEN") if k in env}
+        saved = {k: env.pop(k) for k in ("MISSKEY_TOKEN",) if k in env}
         try:
             with self.assertRaises(SystemExit):
                 mk.token()
@@ -163,7 +179,7 @@ class SocialGuards(unittest.TestCase):
     def test_reply_tracks_pending_replies_for_non_owner(self):
         lg = {"replied": [], "reactions": [], "pending_replies": []}
 
-        def fake_api(endpoint, params=None, auth=True):
+        def fake_api(endpoint, params=None, auth=True, **kwargs):
             if endpoint == "notes/show":
                 return {"user": {"id": "user-1", "username": "alice", "host": None}}
             if endpoint == "users/relation":
@@ -200,7 +216,7 @@ class SocialGuards(unittest.TestCase):
             ],
         }
 
-        def fake_api(endpoint, params=None, auth=True):
+        def fake_api(endpoint, params=None, auth=True, **kwargs):
             self.assertEqual(endpoint, "notes/show")
             nid = params["noteId"]
             if nid == "n-resp":
@@ -324,7 +340,7 @@ class SocialGuards(unittest.TestCase):
             with self.subTest(label=label):
                 calls = []
 
-                def fake_api(endpoint, params=None, auth=True):
+                def fake_api(endpoint, params=None, auth=True, **kwargs):
                     calls.append((endpoint, params))
                     return note_obj if endpoint == "notes/show" else None
 
@@ -406,29 +422,17 @@ class Robustness(unittest.TestCase):
 
 
 
-    def test_network_errors_are_retried_only_for_read_endpoints(self):
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return b"{}"
-
-        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
-             patch.object(mk.time, "sleep"):
-            self.assertEqual(mk.api("notes/show", {"noteId": "n"}, auth=False), {})
-        self.assertEqual(open_.call_count, 2)
+    def test_network_errors_are_not_retried_for_read_or_write(self):
+        with patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("temporary")) as open_:
+            with self.assertRaises(mk.ApiError):
+                mk.api("notes/show", {"noteId": "n"}, auth=False)
+        self.assertEqual(open_.call_count, 1)
 
         with patch.object(mk, "token", return_value="token"), \
-             patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("lost after create")) as open_, \
-             patch.object(mk.time, "sleep") as sleep:
+             patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("ambiguous write")) as open_:
             with self.assertRaises(mk.ApiError):
-                mk.api("notes/create", {"text": "hello"})
+                mk.api("notes/create", {"text": "offline test"}, write_scope="post")
         self.assertEqual(open_.call_count, 1)
-        sleep.assert_not_called()
 
     def test_http_error_preserves_status_and_misskey_error_code(self):
         body = json.dumps({"error": {"code": "NO_SUCH_NOTE", "message": "No such note."}}).encode()
@@ -436,28 +440,9 @@ class Robustness(unittest.TestCase):
         req = mk.urllib.request.Request("https://misskey.example.com/api/notes/show", data=b"{}")
         with patch.object(mk.urllib.request, "urlopen", side_effect=err):
             with self.assertRaises(mk.ApiError) as raised:
-                mk._send(req, retries=1)
+                mk._send(req)
         self.assertEqual(raised.exception.status, 400)
         self.assertEqual(raised.exception.error_code, "NO_SUCH_NOTE")
-
-    def test_network_errors_are_retried(self):
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return b"{}"
-
-        req = mk.urllib.request.Request("https://misskey.example.com/api/x", data=b"{}")
-        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
-             patch.object(mk.time, "sleep") as sleep:
-            self.assertEqual(mk._send(req, retry_network=True), {})
-        self.assertEqual(open_.call_count, 2)
-        sleep.assert_called_once_with(2)
-
 
 if __name__ == "__main__":
     unittest.main()
