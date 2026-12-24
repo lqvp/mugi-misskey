@@ -32,7 +32,16 @@ COMMON = (
     "the note's intent (thanks, question, greeting, praise, sympathy, joke); use "
     "unicode emoji only occasionally. Follow the reaction rules in "
     "files/misskey-social/PLAYBOOK.md. If `mk.py react` rejects the emoji, choose "
-    "another. The runtime will "
+    "another. When you post a reply to Misskey, have the strongest text Sarashina "
+    "model write the final reply text. Call the `subagent` tool with provider "
+    "`sarashina`, model `sarashina3.2-mini-thinking`, and reasoning_effort `high`; "
+    "give it the facts, decisions, and constraints you want expressed. Ask it to "
+    "return only the final reply text and not change facts, names, numbers, or "
+    "commitments. The main agent (DeepSeek) keeps the thinking, tool calls, memory "
+    "updates, and posting; verify the Sarashina text against your facts and post it "
+    "with `mk.py`. Do not compose the final Japanese reply text yourself. If the "
+    "Sarashina subagent fails, do not silently fall back to your own wording; report "
+    "the failure or retry as appropriate. The runtime will "
     "commit and push memory after your run; do not run git."
 )
 
