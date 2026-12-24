@@ -99,6 +99,10 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使った2回目の実行が前回の内容を覚えていることを確認しています（2026-12-24）。以前の `fresh` 固定はセッション再開時の `flush on a closed handle` を避けるためのものでした。現在は `thread` を使い、再開できないセッションは新しいセッションでやり直します。
 
+### むぎ自身のハーネス編集
+
+`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できます。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻します。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチと PR を使います。
+
 ### Cloudflare Worker をなくした理由
 
 常時起動しているマシンがあるため、Webhook をそこで直接受ける方が構成を減らせます。Worker が行っていた処理のうち、secret の検証・相互フォローと日次上限・👀 ACK は receiver に移植しました。reaction の streaming だけは移植していません。Misskey は reaction を Webhook で送らないため、6 時間ごとの通知チェックで `i/notifications` から回収します。
