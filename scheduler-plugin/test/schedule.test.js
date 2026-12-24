@@ -33,6 +33,20 @@ test('JST day boundary is used', () => {
   assert.equal(parts.day, '25');
   assert.equal(parts.hour, '00');
   assert.equal(parts.minute, '17');
+  assert.equal(parts.weekday, 'Fri');
+});
+
+test('memory-organize fires at 03:30 JST every day', () => {
+  const due = dueCommands(new Date('2026-12-24T18:30:00Z'), {});
+  assert.deepEqual(due, [{ command: 'memory-organize', key: '2026-12-25T03:30' }]);
+});
+
+test('self-improve fires on Sunday at 04:00 JST', () => {
+  const due = dueCommands(new Date('2026-12-26T19:00:00Z'), {});
+  assert.deepEqual(
+    due.map((item) => item.command),
+    ['wander', 'self-improve'],
+  );
 });
 
 test('createScheduler runs the CLI for due commands', () => {
@@ -57,6 +71,24 @@ test('createScheduler runs the CLI for due commands', () => {
   scheduler.tick(new Date('2026-12-24T06:00:00Z'));
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1].args, ['-m', 'mugi_runtime.cli', 'wander']);
+});
+
+test('createScheduler runs the maintenance CLI commands', () => {
+  const calls = [];
+  const logger = { info() {}, warn() {}, error() {} };
+  const scheduler = createScheduler({ logger }, {
+    runtimeDir: '/tmp/mugi-runtime',
+    python: '/usr/bin/python3',
+    execFile: (file, args, options, callback) => {
+      calls.push({ file, args, options });
+      callback(null, '', '');
+    },
+  });
+  scheduler.tick(new Date('2026-12-24T18:30:00Z'));
+  scheduler.tick(new Date('2026-12-26T19:00:00Z'));
+  const commands = calls.map((call) => call.args.at(-1));
+  assert.ok(commands.includes('memory-organize'));
+  assert.ok(commands.includes('self-improve'));
 });
 
 test('createScheduler skips a command that is still running', () => {

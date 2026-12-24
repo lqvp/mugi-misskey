@@ -5,6 +5,7 @@ const JST_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
+  weekday: 'short',
   hourCycle: 'h23',
 });
 
@@ -18,6 +19,7 @@ export function jstParts(date = new Date()) {
     day: parts.day,
     hour: parts.hour,
     minute: parts.minute,
+    weekday: parts.weekday,
   };
 }
 
@@ -34,6 +36,21 @@ export function dueCommands(date = new Date(), lastFired = {}) {
   }
   if (parts.minute === '00' && lastFired.wander !== key) {
     due.push({ command: 'wander', key });
+  }
+  if (
+    parts.weekday === 'Sun'
+    && parts.hour === '04'
+    && parts.minute === '00'
+    && lastFired['self-improve'] !== key
+  ) {
+    due.push({ command: 'self-improve', key });
+  }
+  if (
+    parts.hour === '03'
+    && parts.minute === '30'
+    && lastFired['memory-organize'] !== key
+  ) {
+    due.push({ command: 'memory-organize', key });
   }
   return due;
 }
