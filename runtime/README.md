@@ -148,7 +148,7 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 ## 返答モデル
 
-むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのは `sarashina3-nano` です。`sarashina3-nano` は `reasoning_effort` を持たないので指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
 Sarashina には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
 
