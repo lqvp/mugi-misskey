@@ -12,7 +12,7 @@ Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` �
 
 ## DSH ベースの実行
 
-2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行する構成です。`stream-plugin/` は同じ Web ホストで Misskey の WebSocket ストリーミングを受信し、Webhook と並行して既存のキューへ投入します。`scheduler-plugin/` と `stream-plugin/` は DSH の HMR でホットリロードできる対象です。`mugi-preset/` を web プロファイルに入れると、DSH のエージェントモードで「むぎ」プリセットを選べます。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の資料は [_archive/](_archive/) に移動しました。現在の構成では使いません。
+2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。DM（`specified`）で届いたメンション・返信・引用は LLM を通さず固定文で拒否し、リアクションもしません。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行する構成です。`stream-plugin/` は同じ Web ホストで Misskey の WebSocket ストリーミングを受信し、Webhook と並行して既存のキューへ投入します。`scheduler-plugin/` と `stream-plugin/` は DSH の HMR でホットリロードできる対象です。`mugi-preset/` を web プロファイルに入れると、DSH のエージェントモードで「むぎ」プリセットを選べます。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の資料は [_archive/](_archive/) に移動しました。現在の構成では使いません。
 
 ### DSH プラグイン（Misskey 操作）
 

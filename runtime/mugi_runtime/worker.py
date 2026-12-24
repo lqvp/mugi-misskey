@@ -9,7 +9,18 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, dsh_runner, health, misskey_api, notify_scan, preflight, prompts, store, sync
+from . import (
+    config,
+    dsh_runner,
+    health,
+    misskey_api,
+    notify_scan,
+    preflight,
+    prompts,
+    specified,
+    store,
+    sync,
+)
 
 LOG = logging.getLogger("mugi_runtime.worker")
 NOTE_TYPES = {"mention", "reply", "quote"}
@@ -230,6 +241,44 @@ def _prepare_job(job: dict[str, Any]) -> dict[str, Any]:
     return job
 
 
+def _handle_specified(job: dict[str, Any], job_store: store.JobStore) -> bool:
+    """Stop specified items before the 👀 ACK and before the LLM."""
+    payload = job.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return False
+    remaining = []
+    handled_any = False
+    for item in items:
+        if not isinstance(item, dict) or item.get("visibility") != "specified":
+            remaining.append(item)
+            continue
+        handled_any = True
+        try:
+            specified.handle_item(job_store, item, source=str(job.get("kind", "worker")))
+        except specified.SpecifiedReplyError:
+            message = "specified reply failed"
+            LOG.error("failed job=%s kind=%s error=%s", job["id"], job["kind"], message)
+            if job.get("kind") in notify_scan.NOTIFY_JOB_KINDS:
+                try:
+                    notify_scan.record_retry(job["kind"], job["payload"], message)
+                except Exception as exc:  # noqa: BLE001 - keep the original failure visible
+                    LOG.error("failed to record notify retry job=%s error=%s", job["id"], exc)
+            job_store.mark_failed(job["id"], message)
+            return True
+    if not handled_any:
+        return False
+    if not remaining:
+        job_store.mark_done(job["id"])
+        job_store.mark_sync(job["id"], "skipped")
+        LOG.info("done job=%s kind=%s specified-blocked", job["id"], job["kind"])
+        return True
+    payload["items"] = remaining
+    return False
+
+
 def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool | None = None) -> None:
     if dry_run is None:
         dry_run = config.DRY_RUN
@@ -244,6 +293,8 @@ def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool
             len(prompt),
         )
         job_store.mark_done(job["id"])
+        return
+    if _handle_specified(job, job_store):
         return
     if job.get("kind") == "wander" and health.wander_circuit_open(job_store):
         message = "circuit breaker: wander paused after recent failures or daily limit"

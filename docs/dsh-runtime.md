@@ -75,6 +75,7 @@ Misskey
 - `mugi_runtime/notify_scan.py` は、`i/notifications` を `sinceId` / `untilId` で読み、スレッドごとの `notify-thread` ジョブと非スレッドの `notify` ジョブに分けます。保留バッチと `notify_retry.json` も管理します。
 - `scheduler-plugin/` は `web` プロファイルの常駐ホストで、毎時 :17 に `mugi_runtime.cli notify`、毎時 :00 に `mugi_runtime.cli wander` を実行します。systemd タイマーの代替です。
 - `stream-plugin/` は `web` プロファイルの常駐ホストで Misskey streaming の `main` チャンネルに接続し、`notification` を `mugi_runtime.cli enqueue-event` へ渡します。再接続、バックオフ、接続状態の `stream_status.json` 更新を行います。
+- `mugi_runtime/specified.py` は `specified` のメンション・返信・引用を検知し、LLM を通さず固定文の DM 返信を送ります。`fixed_replies` テーブルで Webhook・streaming・notify 間の重複を防ぎます。
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーまたは全権限委任ユーザーへの確認とランタイムの自動 commit に置き換えています。
 - `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。`thread` モードでは `--session-id` でセッションを再開します。
 - `mugi_runtime/preflight.py` は `notes/show` の `replyId` を根までたどり、Webhook の項目に `thread_root_id` を付けます。
@@ -364,6 +365,7 @@ Webhook 受信と streaming 受信は、同じ preflight・gate・dedupe・SQLit
 
 ## 制約
 
+- DM（`specified`）で届いたメンション・返信・引用は、LLM を通さず固定文 `すみません、DMでは反応できません。` を返します。`specified` の reaction / follow は固定文も送らず、エージェントにも渡しません。固定拒否は相互フォロー確認より前に動くため、非相互ユーザーにも返ります。
 - reaction は Webhook では届かないため、stream-plugin が接続しているときは streaming で処理し、切断中は 6 時間ごとの通知チェックまで遅れます。
 - 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - worker は 1 プロセスで、キューを直列に処理します。

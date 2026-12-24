@@ -50,6 +50,10 @@ class JobStore:
               count INTEGER NOT NULL,
               PRIMARY KEY(day, user_id)
             );
+            CREATE TABLE IF NOT EXISTS fixed_replies (
+              dedupe_key TEXT PRIMARY KEY,
+              created_at REAL NOT NULL
+            );
             """
         )
         columns = {
@@ -122,6 +126,27 @@ class JobStore:
                 (dedupe_key,),
             ).fetchone()
             return self._job_from_row(row)
+
+    def claim_fixed_reply(self, dedupe_key: str) -> bool:
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT INTO fixed_replies(dedupe_key, created_at) VALUES(?, ?)",
+                    (dedupe_key, time.time()),
+                )
+                self._conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                return False
+
+    def release_fixed_reply(self, dedupe_key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM fixed_replies WHERE dedupe_key = ?",
+                (dedupe_key,),
+            )
+            self._conn.commit()
 
     def list_jobs(self, status: str | None = None) -> list[dict[str, Any]]:
         with self._lock:

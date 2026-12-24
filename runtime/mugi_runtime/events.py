@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any
 
-from . import config, gate, preflight, store
+from . import config, gate, preflight, specified, store
 
 LOG = logging.getLogger("mugi_runtime.events")
 HOOK_TYPES = {"mention", "reply", "renote", "quote", "followed", "reaction"}
@@ -55,6 +55,17 @@ def accept_event(
         raise EventError(500, "preflight returned no items")
 
     item = items[0]
+    try:
+        handled = specified.handle_item(job_store, item, source=source)
+    except specified.SpecifiedReplyError:
+        return {
+            "accepted": True,
+            "run": False,
+            "reason": "specified-reply-failed",
+        }
+    if handled:
+        return {"accepted": True, "run": False, "reason": "specified-blocked"}
+
     item_type = item.get("type")
     note_id = item.get("note_id")
     actor_id = item.get("actor_id")
