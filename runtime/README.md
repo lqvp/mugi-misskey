@@ -57,6 +57,10 @@ webhook のプロンプトは返信直前に `mk.py --raw notifs -n 30` とト�
 
 Chromium は Playwright で用意します。例: `cd <profile> && node node_modules/playwright/cli.js install chromium`。ページのスナップショットは `.playwright-mcp/` に出力されるので、`mugi-memory` の `.gitignore` で除外しています。ブラウザの利用ルールは `mugi-memory` の `files/misskey-social/PLAYBOOK.md` の「ブラウザ」と、実行プロンプトのブラウザ規則にあります。
 
+## リアクション
+
+返信時は runtime の `👀` ACK を `mk.py react` で内容に合うリアクションに付け替えます。`mk.py react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mk.py emoji <語>` で実在する名前を探すとよいです。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
+
 ## 部品
 
 | ファイル | 役割 |
