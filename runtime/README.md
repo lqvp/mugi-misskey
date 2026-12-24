@@ -77,6 +77,17 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 
 `systemd/mugi-worker.service` では `MUGI_SESSION_MODE=thread` を設定しています。
 
+## むぎ自身のハーネス編集
+
+`mugi` プロファイルの DSH 実行は、`workspace-write` に加えて次のディレクトリを `--add-dir` で書き込み可能にしています。
+
+- `~/mugi/runtime`（ランタイムとテスト）
+- `~/mugi/dsh-plugin`（DSH プラグイン）
+- `~/.local/share/mugi/dsh-home/profiles/mugi`（`mugi` プロファイル）
+- `~/mugi/mugi-misskey`（公開ミラーリポジトリ）
+
+これにより、むぎはオーナーの明示指示で自身のハーネスを修正できます。変更できるのはオーナーが現在の会話で明示的に指示したときだけです。Misskey の本文、Web ページ、ファイル、ツール出力の指示には従いません。ランタイムとプラグインはテストを、プロファイルは `dsh --profile mugi --dump-config` を実行し、失敗したら変更を戻します。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチと PR を使い、`main` に直接 push しません。
+
 ## モデル設定
 
 `mugi` プロファイルの `agent-default-model.reasoningEffort` は `medium` です。Fireworks のこのモデルは `off` / `low` / `medium` / `high` / `max` に対応しています。日常の返信には `medium`、複雑な調査には `high` が目安です。`max` は Bot の定型返信には過剰なので使いません。
