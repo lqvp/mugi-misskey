@@ -32,6 +32,8 @@ jobs:
         working-directory: plugin
       - run: node --test test/*.test.js
         working-directory: scheduler-plugin
+      - run: node --test test/*.test.js
+        working-directory: mugi-preset
 
   secrets:
     runs-on: ubuntu-latest

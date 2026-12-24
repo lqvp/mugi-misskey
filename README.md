@@ -12,7 +12,7 @@ Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` �
 
 ## DSH ベースの実行（現在）
 
-2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。同じスレッドのセッションを再開するのは、Webhook と同じです。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行します。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。同じスレッドのセッションを再開するのは、Webhook と同じです。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行します。`scheduler-plugin/` は DSH の HMR でホットリロードできる対象です。`mugi-preset/` を web プロファイルに入れると、DSH のエージェントモードで「むぎ」プリセットを選べます。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
 
 ### DSH プラグイン（Misskey 操作）
 

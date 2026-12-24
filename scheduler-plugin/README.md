@@ -41,6 +41,24 @@ Environment variables:
 The DSH profile can also pass `runtimeDir`, `python`, or `intervalMs` as
 plugin config. The default interval is 30 seconds.
 
+## Hot reload
+
+The `web` profile enables `@deepseek-ai/dsh-hmr`. The plugin registers its
+timer with `ctx.effect`, so editing files under `scheduler-plugin/` reloads the
+plugin in the running Web host. Add the plugin directory to `hmr.root` in the
+web profile patch to watch source files:
+
+```yaml
+- id: hmr
+  disabled: false
+  config:
+    root:
+      - /home/m/mugi/mugi-misskey/scheduler-plugin
+```
+
+The `mugi` profile used by the headless worker disables HMR. Python runtime and
+prompt changes still require a worker restart.
+
 ## Logs
 
 The plugin writes `mugi-scheduler: plugin loaded` and one line for each
