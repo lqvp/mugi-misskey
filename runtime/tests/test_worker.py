@@ -1,4 +1,7 @@
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from mugi_runtime import config, worker
@@ -166,6 +169,143 @@ class WorkerTests(unittest.TestCase):
         run_agent.assert_not_called()
         self.assertEqual(len(store.failed), 1)
         self.assertIn("circuit breaker", store.failed[0][1])
+
+    def test_maintenance_job_skips_memory_sync_and_saves_report(self):
+        store = FakeJobStore()
+        job = {
+            "id": 13,
+            "kind": "self-improve",
+            "payload": {"run_id": "self-improve:2026-12-24"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "self-improve"
+            workspace.mkdir()
+            state = root / "state"
+            context = {"workspace": workspace, "branch": "chore/self-improve", "head": "abc"}
+            with mock.patch.object(config, "DRY_RUN", False), \
+                    mock.patch.object(config, "STATE_DIR", state), \
+                    mock.patch.object(config, "CACHE_DIR", state / "cache"), \
+                    mock.patch.object(config, "LOG_DIR", state / "logs"), \
+                    mock.patch.object(config, "REPORT_DIR", state / "reports"), \
+                    mock.patch.object(config, "SELF_IMPROVE_WORKSPACE", workspace), \
+                    mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                    mock.patch.object(worker, "_maintenance_preflight", return_value=(context, None)), \
+                    mock.patch.object(worker, "_maintenance_postflight", return_value=None), \
+                    mock.patch.object(
+                        worker.dsh_runner,
+                        "run_agent",
+                        return_value={
+                            "session_id": "s1",
+                            "text": "report body",
+                            "duration_ms": 5,
+                            "prompt_chars": 6,
+                        },
+                    ) as run_agent, \
+                    mock.patch.object(worker.sync, "sync_memory") as sync_memory:
+                worker.process_job(job, store)
+            report = state / "reports" / "self-improve-13.md"
+            self.assertTrue(report.is_file())
+            self.assertIn("report body", report.read_text(encoding="utf-8"))
+        self.assertEqual(store.done, [13])
+        self.assertEqual(store.failed, [])
+        self.assertEqual(store.synced, [(13, "skipped", None)])
+        sync_memory.assert_not_called()
+        kwargs = run_agent.call_args.kwargs
+        self.assertTrue(kwargs["maintenance"])
+        self.assertTrue(kwargs["fresh"])
+        self.assertEqual(kwargs["workspace"], workspace)
+        self.assertEqual(kwargs["timeout"], config.SELF_IMPROVE_TIMEOUT_SECONDS)
+
+    def test_maintenance_guard_failure_marks_the_job_failed(self):
+        store = FakeJobStore()
+        job = {"id": 14, "kind": "memory-organize", "payload": {}}
+        context = {"workspace": Path("/tmp/memory"), "branch": "chore/memory-organize", "head": "abc"}
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                mock.patch.object(worker, "_maintenance_preflight", return_value=(context, None)), \
+                mock.patch.object(
+                    worker,
+                    "_maintenance_postflight",
+                    return_value="maintenance guard: forbidden paths changed: private/x",
+                ), \
+                mock.patch.object(worker, "_save_report", return_value=None), \
+                mock.patch.object(worker.dsh_runner, "run_agent", return_value={"session_id": "s1"}), \
+                mock.patch.object(worker.sync, "sync_memory") as sync_memory:
+            worker.process_job(job, store)
+        self.assertEqual(store.done, [])
+        self.assertEqual(len(store.failed), 1)
+        self.assertIn("forbidden paths", store.failed[0][1])
+        sync_memory.assert_not_called()
+
+    def test_maintenance_workspace_missing_fails_before_dsh(self):
+        store = FakeJobStore()
+        job = {"id": 15, "kind": "self-improve", "payload": {}}
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(
+                    worker,
+                    "_maintenance_preflight",
+                    return_value=(None, "maintenance workspace missing: /tmp/missing"),
+                ), \
+                mock.patch.object(worker.dsh_runner, "run_agent") as run_agent:
+            worker.process_job(job, store)
+        run_agent.assert_not_called()
+        self.assertEqual(len(store.failed), 1)
+        self.assertIn("workspace missing", store.failed[0][1])
+
+    def test_memory_organize_guard_blocks_private_and_core_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "memory"
+            workspace.mkdir()
+            subprocess.run(["git", "-C", str(workspace), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(workspace), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(workspace), "config", "user.name", "test"], check=True)
+            (workspace / "curiosity.md").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(workspace), "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(workspace), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(workspace), "switch", "-c", "chore/memory-organize"],
+                check=True,
+                capture_output=True,
+            )
+            job = {"id": 16, "kind": "memory-organize", "payload": {}}
+            with mock.patch.object(config, "MEMORY_ORGANIZE_WORKSPACE", workspace):
+                context, error = worker._maintenance_preflight(job)
+            self.assertIsNone(error)
+            self.assertEqual(context["branch"], "chore/memory-organize")
+            (workspace / "private").mkdir()
+            (workspace / "private" / "secret.txt").write_text("x\n", encoding="utf-8")
+            self.assertIn("forbidden", worker._maintenance_postflight(job, context) or "")
+            (workspace / "private" / "secret.txt").unlink()
+            (workspace / "curiosity.md").write_text("changed\n", encoding="utf-8")
+            self.assertIsNone(worker._maintenance_postflight(job, context))
+
+    def test_self_improve_guard_blocks_memory_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            memory = root / "memory"
+            workspace = root / "self-improve"
+            for path in (memory, workspace):
+                path.mkdir()
+                subprocess.run(["git", "-C", str(path), "init", "-b", "main"], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(path), "config", "user.email", "test@example.com"], check=True)
+                subprocess.run(["git", "-C", str(path), "config", "user.name", "test"], check=True)
+                (path / "file.txt").write_text("x\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(path), "add", "."], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(path), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(workspace), "switch", "-c", "chore/self-improve"],
+                check=True,
+                capture_output=True,
+            )
+            job = {"id": 17, "kind": "self-improve", "payload": {}}
+            with mock.patch.object(config, "MEMORY_DIR", memory), \
+                    mock.patch.object(config, "SELF_IMPROVE_WORKSPACE", workspace):
+                context, error = worker._maintenance_preflight(job)
+                self.assertIsNone(error)
+                (memory / "file.txt").write_text("changed\n", encoding="utf-8")
+                error = worker._maintenance_postflight(job, context)
+            self.assertIn("memory workspace changed", error or "")
 
 
 if __name__ == "__main__":

@@ -63,6 +63,7 @@ The plugin reads these environment variables from the DSH process:
 | `MISSKEY_OWNER_ACCOUNT` | Owner's account key, used to fix affinity at 100. |
 | `XDG_CACHE_HOME` | Cache location for the custom emoji list. |
 | `MUGI_MEMORY_DIR` | Memory workspace. The default is the current working directory. |
+| `MUGI_MAINTENANCE_MODE` | When `1`, every `mugi_*` tool is refused. Used by the self-improve and memory-organize lanes. |
 
 The runtime runs the agent with its working directory set to `mugi-memory`, so
 the default social directory is `files/misskey-social/`. The plugin never prints
@@ -79,8 +80,12 @@ or writes the token.
   `keep_ack=true`.
 - `mugi_tl` and `mugi_api` refuse the local, hybrid and global timeline
   endpoints.
-- `mugi_check_replies` resolves pending replies and applies the `-2` affinity
-  penalty for ignored ones.
+- `mugi_check_replies` resolves pending replies and records a soft unanswered
+  counter (and a pause hint after consecutive ignores) instead of subtracting
+  affinity.
+- With `MUGI_MAINTENANCE_MODE=1`, every `mugi_*` tool refuses before touching
+  Misskey. The maintenance lanes can inspect memory files but cannot post,
+  react, follow, or call `mugi_api`.
 - The owner is determined by the exact `MISSKEY_OWNER_ID` plus a local account;
   display names and text claims are not used.
 

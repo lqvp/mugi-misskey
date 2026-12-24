@@ -56,6 +56,18 @@ test('buildMugiTools registers the expected tool names', () => {
   );
 });
 
+test('maintenance mode disables every mugi_* tool before it reaches the client', async () => {
+  const client = fakeClient({ maintenanceMode: true });
+  const tools = buildMugiTools({ defineTool, client });
+  for (const tool of tools) {
+    await assert.rejects(
+      tool.execute({}, {}),
+      /Misskey tools are disabled in maintenance mode/,
+    );
+  }
+  assert.deepEqual(client.calls, []);
+});
+
 test('mugi_notifs and mugi_thread forward their arguments', async () => {
   const client = fakeClient();
   const tools = buildMugiTools({ defineTool, client });

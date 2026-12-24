@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from . import config, thread_sessions
@@ -101,8 +102,20 @@ def _is_missing_session(outcome: dict[str, Any]) -> bool:
     return "session" in message and ("does not exist" in message or "unknown" in message)
 
 
-def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[str, Any]:
+def _invoke(
+    prompt: str,
+    *,
+    session_id: str | None,
+    job_id: int | None,
+    workspace: Path | None = None,
+    add_dirs: tuple[Path, ...] | list[Path] | None = None,
+    memory_dir: Path | None = None,
+    maintenance: bool = False,
+    timeout: int | None = None,
+) -> dict[str, Any]:
     config.ensure_state_dirs()
+    workspace = workspace or config.MEMORY_DIR
+    memory_dir = memory_dir or config.MEMORY_DIR
     env = os.environ.copy()
     env["DSH_HOME"] = str(config.DSH_HOME)
     env["XDG_CACHE_HOME"] = str(config.CACHE_DIR)
@@ -110,6 +123,11 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
     env["MISSKEY_HOST"] = config.MISSKEY_HOST
     env["MISSKEY_OWNER_ID"] = config.OWNER_ID
     env["MISSKEY_OWNER_ACCOUNT"] = config.OWNER_ACCOUNT
+    env["MUGI_MEMORY_DIR"] = str(memory_dir)
+    if maintenance:
+        env["MUGI_MAINTENANCE_MODE"] = "1"
+    else:
+        env.pop("MUGI_MAINTENANCE_MODE", None)
 
     cmd = [
         str(config.DSH_BIN),
@@ -122,7 +140,8 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
         "--add-dir",
         str(config.CACHE_DIR),
     ]
-    for path in config.HARNESS_DIRS:
+    dirs = config.HARNESS_DIRS if add_dirs is None else add_dirs
+    for path in dirs:
         if path.is_dir():
             cmd.extend(["--add-dir", str(path)])
     cmd.append("--json")
@@ -132,7 +151,7 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
 
     proc = subprocess.Popen(
         cmd,
-        cwd=str(config.MEMORY_DIR),
+        cwd=str(workspace),
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -143,7 +162,7 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
     try:
         stdout, stderr = proc.communicate(
             input=prompt,
-            timeout=config.DSH_TIMEOUT_SECONDS,
+            timeout=timeout or config.DSH_TIMEOUT_SECONDS,
         )
         timed_out = False
     except subprocess.TimeoutExpired:
@@ -177,6 +196,12 @@ def run_agent(
     job_id: int | None = None,
     dry_run: bool | None = None,
     session_key: str | None = None,
+    workspace: Path | None = None,
+    add_dirs: tuple[Path, ...] | list[Path] | None = None,
+    memory_dir: Path | None = None,
+    maintenance: bool = False,
+    fresh: bool = False,
+    timeout: int | None = None,
 ) -> dict[str, Any]:
     if dry_run is None:
         dry_run = config.DRY_RUN
@@ -191,21 +216,40 @@ def run_agent(
         }
 
     session_id: str | None = None
-    if config.SESSION_MODE == "persistent":
-        session_id = _read_session_id()
-    elif config.SESSION_MODE == "thread" and session_key:
-        session_id = thread_sessions.get(session_key)
+    if not fresh:
+        if config.SESSION_MODE == "persistent":
+            session_id = _read_session_id()
+        elif config.SESSION_MODE == "thread" and session_key:
+            session_id = thread_sessions.get(session_key)
 
     used_thread_session = bool(
         session_id and config.SESSION_MODE == "thread" and session_key
     )
     started = time.monotonic()
-    outcome = _invoke(prompt, session_id=session_id, job_id=job_id)
+    outcome = _invoke(
+        prompt,
+        session_id=session_id,
+        job_id=job_id,
+        workspace=workspace,
+        add_dirs=add_dirs,
+        memory_dir=memory_dir,
+        maintenance=maintenance,
+        timeout=timeout,
+    )
     if used_thread_session and _is_missing_session(outcome):
         LOG.warning("thread session missing for %s; starting a fresh session", session_key)
         thread_sessions.forget(session_key)
         session_id = None
-        outcome = _invoke(prompt, session_id=None, job_id=job_id)
+        outcome = _invoke(
+            prompt,
+            session_id=None,
+            job_id=job_id,
+            workspace=workspace,
+            add_dirs=add_dirs,
+            memory_dir=memory_dir,
+            maintenance=maintenance,
+            timeout=timeout,
+        )
     duration_ms = int((time.monotonic() - started) * 1000)
     LOG.info(
         "dsh job=%s duration_ms=%s prompt_chars=%s",
@@ -217,7 +261,7 @@ def run_agent(
     session_seen = outcome["session_seen"]
     final = outcome["final"]
 
-    if session_seen and config.SESSION_MODE == "persistent" and not session_id:
+    if session_seen and config.SESSION_MODE == "persistent" and not session_id and not fresh:
         _write_session_id(session_seen)
 
     if outcome["timed_out"]:
@@ -235,7 +279,7 @@ def run_agent(
         _write_debug_log(job_id, outcome["stdout"], outcome["stderr"])
         raise AgentError(f"dsh turn ended with {reason.get('kind')}")
 
-    if session_seen and config.SESSION_MODE == "thread" and session_key:
+    if session_seen and config.SESSION_MODE == "thread" and session_key and not fresh:
         thread_sessions.remember(session_key, session_seen)
 
     return {

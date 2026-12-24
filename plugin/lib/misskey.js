@@ -82,6 +82,9 @@ export function createSettings(config = {}, env = process.env) {
     followDailyLimit: Number(
       config.followDailyLimit || env.MUGI_DAILY_FOLLOW_LIMIT || FOLLOW_DAILY_LIMIT,
     ),
+    maintenanceMode: Boolean(
+      config.maintenanceMode ?? env.MUGI_MAINTENANCE_MODE === '1',
+    ),
   };
 }
 
@@ -1035,6 +1038,7 @@ export function createMisskeyClient(
 
   return {
     settings,
+    maintenanceMode: settings.maintenanceMode,
     api,
     upload,
     emojis,

@@ -56,6 +56,8 @@ def health_payload(job_store: Any, now: float | None = None) -> dict[str, Any]:
         "worker_alive": worker_alive(),
         "oldest_queued_age_sec": job_store.oldest_queued_age_sec(now_ts),
         "last_wander_queued_at": job_store.last_job_created_at("wander"),
+        "last_self_improve_queued_at": job_store.last_job_created_at("self-improve"),
+        "last_memory_organize_queued_at": job_store.last_job_created_at("memory-organize"),
         "retry_queue_len": _length(notify_scan.load_retries),
         "dead_letter_len": _length(notify_scan.load_dead_letters),
         "last_sync_ok": sync_state.get("ok") if sync_state else None,

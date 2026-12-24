@@ -4,13 +4,24 @@ from __future__ import annotations
 import fcntl
 import logging
 import signal
+import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from . import config, dsh_runner, health, misskey_api, notify_scan, preflight, prompts, store, sync
 
 LOG = logging.getLogger("mugi_runtime.worker")
 NOTE_TYPES = {"mention", "reply", "quote"}
+MAINTENANCE_FORBIDDEN_PATHS = {
+    "MEMORY.md",
+    "files/misskey-social/persona.md",
+    "files/misskey-social/PLAYBOOK.md",
+    "files/misskey-social/ledger.json",
+    "files/misskey-social/affinity.json",
+    "files/misskey-social/state.json",
+    "files/misskey-social/wander.json",
+}
 
 
 def _build_prompt(job: dict[str, Any]) -> str:
@@ -31,6 +42,149 @@ def _session_key(job: dict[str, Any]) -> str | None:
             if isinstance(root, str) and root:
                 return f"thread:{root}"
     return None
+
+
+def _lane_config(job: dict[str, Any]) -> dict[str, Any]:
+    kind = job.get("kind")
+    if kind == "self-improve":
+        return {
+            "workspace": config.SELF_IMPROVE_WORKSPACE,
+            "add_dirs": (config.MEMORY_DIR,),
+            "memory_dir": config.MEMORY_DIR,
+            "maintenance": True,
+            "fresh": True,
+            "timeout": config.SELF_IMPROVE_TIMEOUT_SECONDS,
+            "sync": False,
+        }
+    if kind == "memory-organize":
+        return {
+            "workspace": config.MEMORY_ORGANIZE_WORKSPACE,
+            "add_dirs": (),
+            "memory_dir": config.MEMORY_ORGANIZE_WORKSPACE,
+            "maintenance": True,
+            "fresh": True,
+            "timeout": config.MEMORY_ORGANIZE_TIMEOUT_SECONDS,
+            "sync": False,
+        }
+    return {
+        "workspace": config.MEMORY_DIR,
+        "add_dirs": None,
+        "memory_dir": config.MEMORY_DIR,
+        "maintenance": False,
+        "fresh": False,
+        "timeout": config.DSH_TIMEOUT_SECONDS,
+        "sync": True,
+    }
+
+
+def _git_output(workspace: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(workspace), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _repo_snapshot(path: Path) -> str | None:
+    if not path.is_dir():
+        return None
+    try:
+        head = _git_output(path, "rev-parse", "HEAD")
+        status = _git_output(path, "status", "--porcelain")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return f"{head}\n{status}"
+
+
+def _maintenance_preflight(job: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    workspace = _lane_config(job)["workspace"]
+    if not workspace.is_dir():
+        return None, f"maintenance workspace missing: {workspace}"
+    try:
+        _git_output(workspace, "rev-parse", "--show-toplevel")
+        branch = _git_output(workspace, "branch", "--show-current")
+        head = _git_output(workspace, "rev-parse", "HEAD")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return None, f"maintenance workspace is not a git worktree: {exc}"
+    if not branch or branch == "main":
+        return None, f"maintenance workspace must be on a maintenance branch, got {branch or 'detached'}"
+    context: dict[str, Any] = {"workspace": workspace, "branch": branch, "head": head}
+    if job.get("kind") == "self-improve":
+        context["memory_snapshot"] = _repo_snapshot(config.MEMORY_DIR)
+    return context, None
+
+
+def _maintenance_postflight(
+    job: dict[str, Any], context: dict[str, Any]
+) -> str | None:
+    workspace = context["workspace"]
+    try:
+        branch = _git_output(workspace, "branch", "--show-current")
+        if branch != context["branch"]:
+            return (
+                "maintenance guard: branch changed from "
+                f"{context['branch']} to {branch or 'detached'}"
+            )
+        if job.get("kind") == "self-improve" and context.get("memory_snapshot") is not None:
+            if _repo_snapshot(config.MEMORY_DIR) != context["memory_snapshot"]:
+                return "maintenance guard: memory workspace changed during self-improve"
+        if job.get("kind") != "memory-organize":
+            return None
+        base = "origin/main"
+        try:
+            _git_output(workspace, "rev-parse", "--verify", base)
+        except (OSError, subprocess.CalledProcessError):
+            base = context["head"]
+        changed: set[str] = set()
+        diff = _git_output(workspace, "diff", "--name-only", f"{base}...HEAD")
+        changed.update(line for line in diff.splitlines() if line)
+        status = _git_output(workspace, "status", "--porcelain")
+        for line in status.splitlines():
+            if len(line) < 4:
+                continue
+            path = line[3:]
+            changed.add(path)
+            if " -> " in path:
+                changed.update(part.strip() for part in path.split(" -> "))
+        forbidden = sorted(
+            path
+            for path in changed
+            if path.startswith("private/") or path in MAINTENANCE_FORBIDDEN_PATHS
+        )
+        if forbidden:
+            return "maintenance guard: forbidden paths changed: " + ", ".join(forbidden[:5])
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return f"maintenance guard failed: {exc}"
+    return None
+
+
+def _save_report(job: dict[str, Any], result: dict[str, Any], context: dict[str, Any] | None) -> Path | None:
+    try:
+        config.ensure_state_dirs()
+        path = config.REPORT_DIR / f"{job.get('kind', 'job')}-{job['id']}.md"
+        lines = [
+            f"# {job.get('kind', 'job')} job {job['id']}",
+            "",
+            f"- run_id: {(job.get('payload') or {}).get('run_id', '')}",
+            f"- workspace: {context['workspace'] if context else config.MEMORY_DIR}",
+            f"- branch: {context['branch'] if context else ''}",
+            f"- session: {result.get('session_id') or ''}",
+            f"- duration_ms: {result.get('duration_ms', '')}",
+            f"- prompt_chars: {result.get('prompt_chars', '')}",
+            "",
+            "## Report",
+            "",
+            str(result.get("text") or ""),
+            "",
+        ]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        path.chmod(0o600)
+        return path
+    except OSError as exc:
+        LOG.warning("could not write maintenance report for job %s: %s", job.get("id"), exc)
+        return None
 
 
 def _prepare_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -97,6 +251,20 @@ def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool
         job_store.mark_failed(job["id"], message)
         return
     job = _prepare_job(job)
+    lane = _lane_config(job)
+    maintenance = bool(lane["maintenance"])
+    maintenance_context = None
+    if maintenance:
+        maintenance_context, guard_error = _maintenance_preflight(job)
+        if guard_error:
+            LOG.error(
+                "maintenance guard job=%s kind=%s error=%s",
+                job["id"],
+                job["kind"],
+                guard_error,
+            )
+            job_store.mark_failed(job["id"], guard_error)
+            return
     prompt = _build_prompt(job)
     session_key = _session_key(job)
     try:
@@ -105,6 +273,12 @@ def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool
             job_id=job["id"],
             dry_run=False,
             session_key=session_key,
+            workspace=lane["workspace"],
+            add_dirs=lane["add_dirs"],
+            memory_dir=lane["memory_dir"],
+            maintenance=maintenance,
+            fresh=bool(lane["fresh"]),
+            timeout=lane["timeout"],
         )
     except Exception as exc:  # noqa: BLE001 - boundary for a long-running worker
         message = f"{type(exc).__name__}: {exc}"
@@ -121,6 +295,28 @@ def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool
                 )
                 message = f"{message} (retry record failed: {retry_error})"
         job_store.mark_failed(job["id"], message)
+        return
+    if maintenance:
+        report = _save_report(job, result, maintenance_context)
+        guard_error = _maintenance_postflight(job, maintenance_context)
+        if guard_error:
+            LOG.error(
+                "maintenance guard job=%s kind=%s error=%s",
+                job["id"],
+                job["kind"],
+                guard_error,
+            )
+            job_store.mark_failed(job["id"], guard_error)
+            return
+        job_store.mark_done(job["id"])
+        job_store.mark_sync(job["id"], "skipped")
+        LOG.info(
+            "done job=%s kind=%s session=%s report=%s",
+            job["id"],
+            job["kind"],
+            result.get("session_id"),
+            report or "",
+        )
         return
     job_store.mark_done(job["id"])
     try:

@@ -13,6 +13,8 @@ PRIORITY_BY_KIND = {
     "notify-thread": 50,
     "notify": 20,
     "wander": 0,
+    "memory-organize": -10,
+    "self-improve": -20,
 }
 
 

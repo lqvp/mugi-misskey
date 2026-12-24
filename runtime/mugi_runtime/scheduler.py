@@ -76,6 +76,37 @@ def enqueue_wander(now=None) -> str:
     return "queued" if created else "duplicate"
 
 
+def _enqueue_maintenance(kind: str, workspace: Path, now) -> str:
+    if not workspace.is_dir():
+        LOG.info("%s workspace missing: %s", kind, workspace)
+        return "workspace-missing"
+    slot = now.strftime("%Y-%m-%d")
+    key = f"{kind}:{slot}"
+    job_store = store.JobStore(config.DB_PATH)
+    try:
+        _, created = job_store.enqueue(
+            kind,
+            key,
+            {"run_id": key, "lane": kind, "trigger": "schedule"},
+        )
+    finally:
+        job_store.close()
+    LOG.info("%s run_id=%s queued=%s", kind, key, created)
+    return "queued" if created else "duplicate"
+
+
+def enqueue_self_improve(now=None) -> str:
+    now = now or config.jst_now()
+    return _enqueue_maintenance("self-improve", config.SELF_IMPROVE_WORKSPACE, now)
+
+
+def enqueue_memory_organize(now=None) -> str:
+    now = now or config.jst_now()
+    return _enqueue_maintenance(
+        "memory-organize", config.MEMORY_ORGANIZE_WORKSPACE, now
+    )
+
+
 def main_notify() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config.ensure_state_dirs()
@@ -86,3 +117,15 @@ def main_wander() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config.ensure_state_dirs()
     enqueue_wander()
+
+
+def main_self_improve() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    config.ensure_state_dirs()
+    enqueue_self_improve()
+
+
+def main_memory_organize() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    config.ensure_state_dirs()
+    enqueue_memory_organize()

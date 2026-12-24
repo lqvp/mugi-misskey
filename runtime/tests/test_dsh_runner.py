@@ -18,12 +18,14 @@ class DshRunnerTests(unittest.TestCase):
         self.memory.mkdir()
         self.argv_log = root / "argv.log"
         self.prompt_log = root / "prompt.log"
+        self.context_log = root / "context.log"
         self.script = root / "fake-dsh"
         self.script.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, sys\n"
+            "import json, os, sys\n"
             f"open({str(self.argv_log)!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv) + '\\n')\n"
             f"open({str(self.prompt_log)!r}, 'a', encoding='utf-8').write(sys.stdin.read() + '\\n---\\n')\n"
+            f"open({str(self.context_log)!r}, 'a', encoding='utf-8').write(json.dumps(dict(cwd=os.getcwd(), memory=os.environ.get('MUGI_MEMORY_DIR'), maintenance=os.environ.get('MUGI_MAINTENANCE_MODE'))) + '\\n')\n"
             "print(json.dumps({'type':'session','sessionId':'session-test'}))\n"
             "print(json.dumps({'type':'final','reason':{'kind':'completed'},'text':'OK'}))\n",
             encoding="utf-8",
@@ -167,6 +169,72 @@ class DshRunnerTests(unittest.TestCase):
         self.assertIn(str(config.CACHE_DIR), dirs)
         self.assertIn(str(harness), dirs)
         self.assertNotIn(str(missing), dirs)
+
+    def test_maintenance_lane_uses_its_workspace_and_environment(self):
+        workspace = Path(self.tmp.name) / "maintenance"
+        workspace.mkdir()
+        harness = Path(self.tmp.name) / "harness"
+        harness.mkdir()
+        with mock.patch.object(config, "HARNESS_DIRS", (harness,)):
+            dsh_runner.run_agent(
+                "hello",
+                dry_run=False,
+                workspace=workspace,
+                add_dirs=(self.memory,),
+                memory_dir=self.memory,
+                maintenance=True,
+                fresh=True,
+                timeout=12,
+            )
+        context = json.loads(self.context_log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(Path(context["cwd"]), workspace)
+        self.assertEqual(context["memory"], str(self.memory))
+        self.assertEqual(context["maintenance"], "1")
+        args = self._argv_calls()[-1]
+        dirs = [args[i + 1] for i, value in enumerate(args) if value == "--add-dir"]
+        self.assertIn(str(config.CACHE_DIR), dirs)
+        self.assertIn(str(self.memory), dirs)
+        self.assertNotIn(str(harness), dirs)
+
+    def test_fresh_maintenance_run_ignores_saved_thread_sessions(self):
+        thread_sessions.remember("thread:root1", "session-old", now=time.time())
+        with mock.patch.object(config, "SESSION_MODE", "thread"):
+            result = dsh_runner.run_agent(
+                "hello",
+                dry_run=False,
+                session_key="thread:root1",
+                maintenance=True,
+                fresh=True,
+            )
+        self.assertEqual(result["session_id"], "session-test")
+        args = self._argv_calls()[-1]
+        self.assertNotIn("--session-id", args)
+        self.assertEqual(thread_sessions.get("thread:root1"), "session-old")
+
+    def test_lane_timeout_is_passed_to_the_invoke_boundary(self):
+        outcome = {
+            "returncode": 0,
+            "stdout": "",
+            "stderr": "",
+            "timed_out": False,
+            "session_seen": "session-test",
+            "final": {"type": "final", "reason": {"kind": "completed"}, "text": "OK"},
+            "error_message": None,
+        }
+        with mock.patch.object(dsh_runner, "_invoke", return_value=outcome) as invoke:
+            dsh_runner.run_agent(
+                "hello",
+                dry_run=False,
+                workspace=self.memory,
+                add_dirs=(),
+                memory_dir=self.memory,
+                maintenance=True,
+                fresh=True,
+                timeout=7,
+            )
+        self.assertEqual(invoke.call_args.kwargs["timeout"], 7)
+        self.assertEqual(invoke.call_args.kwargs["maintenance"], True)
+        self.assertEqual(invoke.call_args.kwargs["memory_dir"], self.memory)
 
     def test_dry_run_does_not_call_dsh(self):
         result = dsh_runner.run_agent("hello", dry_run=True)

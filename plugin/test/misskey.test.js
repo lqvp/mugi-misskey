@@ -81,6 +81,14 @@ test('settings derive paths and read environment values', () => {
   assert.equal(settings.cacheDir, '/srv/cache');
 });
 
+test('settings read maintenance mode from the environment', () => {
+  const settings = createSettings(
+    { memoryDir: '/srv/mugi/memory' },
+    { MUGI_MAINTENANCE_MODE: '1' },
+  );
+  assert.equal(settings.maintenanceMode, true);
+});
+
 test('api refuses non-home timelines before touching the network', async () => {
   const { client, fetchImpl } = await fixture({});
   await assert.rejects(
