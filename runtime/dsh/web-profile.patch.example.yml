@@ -1,0 +1,82 @@
+- id: agent-default-model
+  config:
+    provider: fireworks-1214
+    model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+    reasoningEffort: max
+- id: llm-pi-ai
+  config:
+    providers:
+      fireworks-1214:
+        apiKeyEnv: FIREWORKS_API_KEY
+        api: anthropic-messages
+        baseURL: https://api.fireworks.ai/inference
+        compat:
+          allowEmptySignature: true
+          supportsEagerToolInputStreaming: false
+          supportsCacheControlOnTools: false
+          supportsLongCacheRetention: false
+          forceAdaptiveThinking: true
+        models:
+          - id: accounts/fireworks/models/deepseek-v4p1-flash-1214
+            name: DeepSeek V4.1 Flash 1214
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+          - id: accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex
+            name: DeepSeek V4.1 Flash 1214 Flex
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+          - id: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+            name: DeepSeek V4.1 Flash 1214 Ultra-fast
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 3080
+    compression: gzip
+    compressionLevel: 1
+    compressionThresholdBytes: 1024
+- id: web-runtime
+  config:
+    openBrowser: false
+    printUrl: true
+    publicUrl: https://dsh.example.com/
+    surfaceContext: true
+- id: connection
+  config:
+    trustedHosts:
+      - dsh.example.com
+      - 127.0.0.1:3080
+      - localhost:3080
+    cookieMaxAgeDays: 3650
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1

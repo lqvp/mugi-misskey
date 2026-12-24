@@ -1,0 +1,83 @@
+"""Single-flight worker that turns queued jobs into DSH agent turns."""
+from __future__ import annotations
+
+import fcntl
+import logging
+import signal
+import time
+from typing import Any
+
+from . import config, dsh_runner, prompts, store, sync
+
+LOG = logging.getLogger("mugi_runtime.worker")
+
+
+def _build_prompt(job: dict[str, Any]) -> str:
+    return prompts.build(job["kind"], job["payload"], config.jst_iso())
+
+
+def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool | None = None) -> None:
+    prompt = _build_prompt(job)
+    if dry_run is None:
+        dry_run = config.DRY_RUN
+    if dry_run:
+        LOG.info("dry-run job=%s kind=%s prompt_chars=%s", job["id"], job["kind"], len(prompt))
+        job_store.mark_done(job["id"])
+        return
+    try:
+        result = dsh_runner.run_agent(prompt, job_id=job["id"], dry_run=False)
+        committed = sync.sync_memory()
+        LOG.info(
+            "done job=%s kind=%s session=%s committed=%s",
+            job["id"],
+            job["kind"],
+            result.get("session_id"),
+            committed,
+        )
+        job_store.mark_done(job["id"])
+    except Exception as exc:  # noqa: BLE001 - boundary for a long-running worker
+        message = f"{type(exc).__name__}: {exc}"
+        LOG.error("failed job=%s kind=%s error=%s", job["id"], job["kind"], message)
+        job_store.mark_failed(job["id"], message)
+
+
+def run_worker(poll_seconds: float = 1.0) -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    config.ensure_state_dirs()
+    lock = config.WORKER_LOCK.open("a+")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        LOG.error("another worker is already running")
+        lock.close()
+        return
+
+    job_store = store.JobStore(config.DB_PATH)
+    recovered = job_store.recover_running()
+    if recovered:
+        LOG.warning("marked %s stale running job(s) as failed", recovered)
+
+    stopping = {"value": False}
+
+    def _stop(_signum: int, _frame: object) -> None:
+        stopping["value"] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    LOG.info("worker started dry_run=%s db=%s", config.DRY_RUN, config.DB_PATH)
+    try:
+        while not stopping["value"]:
+            job = job_store.claim_next()
+            if job is None:
+                time.sleep(poll_seconds)
+                continue
+            process_job(job, job_store)
+    finally:
+        job_store.close()
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+        LOG.info("worker stopped")
