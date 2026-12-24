@@ -66,7 +66,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("mugi_emoji", prompt)
         self.assertIn("choose another", prompt)
 
-    def test_webhook_prompt_uses_strongest_sarashina_for_final_reply(self):
+    def test_webhook_prompt_uses_sarashina_nano_for_final_reply(self):
         prompt = prompts.build(
             "webhook",
             {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
@@ -74,8 +74,8 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("Sarashina subagent", prompt)
         self.assertIn("provider `sarashina`", prompt)
-        self.assertIn("model `sarashina3.2-mini-thinking`", prompt)
-        self.assertIn("reasoning_effort `high`", prompt)
+        self.assertIn("model `sarashina3-nano`", prompt)
+        self.assertNotIn("reasoning_effort", prompt)
         self.assertIn("emotionally expressive Japanese voice", prompt)
         self.assertIn("show natural feelings", prompt)
         self.assertIn("The base mugi voice is the same for every reader", prompt)
