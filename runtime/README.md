@@ -54,6 +54,16 @@ Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保�
 - Webhook と並行運用して安定したあと、Cloudflare Tunnel の `/mugi` ingress、`MUGI_HOOK_SECRET`、`mugi-receiver.service` を停止する計画です。`/health` は receiver が提供しているため、停止前に stream-plugin か別の localhost サービスへ移します。
 - インストールは `DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-misskey/stream-plugin`、反映は `mugi-dsh-web.service` の再起動です。
 
+## DM（specified）の固定拒否
+
+`specified` の公開範囲で届いたメンション・返信・引用は、LLM のキューに入れず、固定文 `すみません、DMでは反応できません。` を `specified` の返信として返します。返信先は元のノート、宛先は送信者だけです。
+
+- Webhook / streaming の event 経路と、notify から worker に入ったジョブの両方で止めます。`_prepare_job` の 👀 ACK より前に処理するため、リアクションは実行しません。
+- `specified` の reaction / follow 通知は固定文も送らず、エージェントにも渡さずに捨てます。
+- 固定返信は `fixed_replies` テーブルで重複を防ぎ、Webhook・streaming・notify のどこから同じ DM が来ても1回だけ返します。送信に失敗したときは claim を解放し、LLM には渡しません。
+- 固定拒否は相互フォロー確認のゲートより前に動くため、非相互ユーザーの DM にも固定文を返します。固定文の送信に失敗しても LLM は呼びません。
+- 固定文は `runtime/mugi_runtime/specified.py` にあり、モデルやプロンプトの変更では変わりません。
+
 ## DSH プラグイン（Misskey 操作）
 
 Misskey の操作は、`plugin/` の Host プラグイン `mugi-dsh-plugin` が提供する `mugi_*` ツールで行います。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` があります。`ledger.json` と `affinity.json` は従来のファイルを共有します。読み取り系の `mugi_notifs` / `mugi_tl` / `mugi_thread` / `mugi_user` はコンパクト JSON が既定で、`raw: true` で生 JSON を返します。Misskey API の 429 と 502/503/504 は `Retry-After` を尊重して指数バックオフで再試行します。
@@ -211,6 +221,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 | --- | --- |
 | `mugi_runtime/receiver.py` | Misskey の POST を受け、ゲートと preflight を通してキューに入れる |
 | `mugi_runtime/events.py` | Webhook と streaming で共通の preflight・gate・dedupe・enqueue を行う |
+| `mugi_runtime/specified.py` | specified の DM を LLM なしで固定拒否し、固定返信の重複を防ぐ |
 | `mugi_runtime/gate.py` | 相互フォロー確認と 1 日 10 件の上限（Devin 時代の Worker から移植） |
 | `mugi_runtime/misskey_api.py` | `users/relation` と `notes/reactions/create` の呼び出し |
 | `mugi_runtime/worker.py` | キューを 1 件ずつ処理し、DSH を呼び、memory を同期する。返信ジョブ完了を先に確定し、同期失敗はアイドル時に再試行する |
