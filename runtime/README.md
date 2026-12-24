@@ -61,6 +61,12 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 返信時は runtime の `👀` ACK を `mk.py react` で内容に合うリアクションに付け替えます。`mk.py react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mk.py emoji <語>` で実在する名前を探すとよいです。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
 
+## 返答モデル
+
+むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mk.py` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+
+`mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
+
 ## 部品
 
 | ファイル | 役割 |

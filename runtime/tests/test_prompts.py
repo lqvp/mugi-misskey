@@ -63,6 +63,20 @@ class PromptTests(unittest.TestCase):
         self.assertIn("mk.py emoji", prompt)
         self.assertIn("choose another", prompt)
 
+    def test_webhook_prompt_uses_strongest_sarashina_for_final_reply(self):
+        prompt = prompts.build(
+            "webhook",
+            {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("Sarashina subagent", prompt)
+        self.assertIn("provider `sarashina`", prompt)
+        self.assertIn("model `sarashina3.2-mini-thinking`", prompt)
+        self.assertIn("reasoning_effort `high`", prompt)
+        self.assertIn("The main agent (DeepSeek)", prompt)
+        self.assertIn("Do not compose the final Japanese reply text yourself", prompt)
+        self.assertIn("do not silently fall back", prompt)
+
     def test_wander_prompt_contains_limits(self):
         prompt = prompts.build(
             "wander",
