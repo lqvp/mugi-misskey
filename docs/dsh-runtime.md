@@ -106,6 +106,28 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 `dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できる立場です。ルールはプロファイルのシステムプロンプトとランタイムの COMMON プロンプトにあり、`PLAYBOOK.md` は最小ガードです。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-receiver` の再起動は、ランタイムの変更を反映する必要があるときにむぎ自身が `systemctl --user restart mugi-receiver.service` で行う対象です。`mugi-worker` は現在のジョブを終了させるため自分では再起動せず、オーナーに報告します。オーナーが明示的に指示したときは、`mugi-dsh-web` の再起動やプロファイル・設定の変更も認めます。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
 
+### メンテナンスレーン（自己改善・メモリ整理）
+
+会話と wander のレーンは今までどおり `mugi-memory` ワークスペースで動きます。それとは別に、低優先度のメンテナンスジョブを追加しています。
+
+| レーン | 発火 | ワークスペース | 役割 |
+| --- | --- | --- | --- |
+| `self-improve` | 毎週日曜 04:00 JST | `~/mugi/worktrees/mugi-misskey-self-improve` | 公開リポジトリの作業ツリーで1テーマだけ改善し、テストとPRを作る |
+| `memory-organize` | 毎日 03:30 JST | `~/mugi/worktrees/mugi-memory-organize` | メモリの日記・curiosity・READMEを安全に整理し、PRを作る |
+
+- 優先度は `webhook` > `notify-thread` > `notify` > `wander` > `memory-organize` > `self-improve`。メンテナンスは夜間の低優先度で、会話レーンを止めない。
+- ワークツリーは `git worktree` で作り、ブランチは `chore/self-improve` と `chore/memory-organize` を使います。会話レーンの `mugi-memory` main は触りません。
+
+  ```sh
+  git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+  git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
+  ```
+
+- メンテナンスジョブは `MUGI_MAINTENANCE_MODE=1` で起動し、DSH プラグインの `mugi_*` ツールをすべて拒否します。Misskey 投稿・リアクション・フォローはできません。プロンプトでも live のランタイム/プラグイン/プロファイル編集、main push、PRマージを禁止します。
+- `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
+- CLI は `python3 -m mugi_runtime.cli self-improve` と `python3 -m mugi_runtime.cli memory-organize`。スケジュールは `scheduler-plugin` が実行します。`/health` に `last_self_improve_queued_at` と `last_memory_organize_queued_at` を追加しました。
+- ワークスペースのパスは `MUGI_SELF_IMPROVE_WORKSPACE` / `MUGI_MEMORY_ORGANIZE_WORKSPACE`、タイムアウトは `MUGI_SELF_IMPROVE_TIMEOUT` / `MUGI_MEMORY_ORGANIZE_TIMEOUT` で変えられます。
+
 ### DSH プラグインのホットリロード
 
 `web` プロファイルは `@deepseek-ai/dsh-hmr` を有効にした構成です。`scheduler-plugin/` は `ctx.effect` でタイマーを登録しているため、プラグインのソースを保存すると `mugi-dsh-web` を再起動せずに新しい実装へ置き換わります。ソース監視を有効にするには、`web` プロファイルの `cordis.patch.yml` に次の設定を追加します。
@@ -252,6 +274,13 @@ MUGI_RATE_LIMIT_EXEMPT_USERS={"exempt-id":"exempt.example"}
 ```sh
 cd ~/mugi/runtime
 python3 -m unittest discover -s tests
+```
+
+メンテナンスレーン用の worktree を初回だけ作ります。ブランチがすでにある場合は再実行しません。
+
+```sh
+git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
 ```
 
 `systemd/` のユニットを `~/.config/systemd/user/` にコピーし、次のサービスとタイマーを有効にします。
