@@ -39,6 +39,16 @@ class StoreTests(unittest.TestCase):
         self.store.mark_done(job_id)
         self.assertEqual(self.store.counts()["done"], 1)
 
+    def test_get_by_id_and_dedupe_key(self):
+        job_id, _ = self.store.enqueue("notify", "notify:lookup", {"slot": "x"})
+        self.assertEqual(self.store.get(job_id)["payload"], {"slot": "x"})
+        self.assertEqual(self.store.get_by_dedupe_key("notify:lookup")["id"], job_id)
+        self.assertIsNone(self.store.get(999999))
+        self.assertIsNone(self.store.get_by_dedupe_key("notify:missing"))
+        self.assertEqual(len(self.store.list_jobs()), 1)
+        self.assertEqual(len(self.store.list_jobs("queued")), 1)
+        self.assertEqual(len(self.store.list_jobs("done")), 0)
+
     def test_daily_slot_limit(self):
         day = "2026-12-24"
         self.assertTrue(self.store.take_daily_slot(day, "u1", 2))

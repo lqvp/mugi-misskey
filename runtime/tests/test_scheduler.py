@@ -28,13 +28,22 @@ class SchedulerTests(unittest.TestCase):
 
     def test_notify_enqueues_once_per_slot(self):
         now = datetime(2026, 12, 24, 0, 17, tzinfo=config.JST)
-        self.assertEqual(scheduler.enqueue_notify(now), "queued")
-        self.assertEqual(scheduler.enqueue_notify(now), "skipped")
-        store = JobStore(config.DB_PATH)
-        try:
-            self.assertEqual(store.counts()["queued"], 1)
-        finally:
-            store.close()
+        with mock.patch.object(
+            scheduler.notify_scan, "dispatch_notify", return_value="queued:2"
+        ) as dispatch:
+            self.assertEqual(scheduler.enqueue_notify(now), "queued:2")
+            self.assertEqual(scheduler.enqueue_notify(now), "skipped")
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.kwargs["slot"], "2026-12-24-00")
+
+    def test_notify_does_not_consume_slot_when_dispatch_fails(self):
+        now = datetime(2026, 12, 24, 6, 17, tzinfo=config.JST)
+        with mock.patch.object(
+            scheduler.notify_scan, "dispatch_notify", side_effect=RuntimeError("scan failed")
+        ):
+            with self.assertRaises(RuntimeError):
+                scheduler.enqueue_notify(now)
+        self.assertFalse(config.NOTIFY_STATE_PATH.exists())
 
     def test_wander_skips_outside_hours(self):
         now = datetime(2026, 12, 24, 8, 0, tzinfo=config.JST)

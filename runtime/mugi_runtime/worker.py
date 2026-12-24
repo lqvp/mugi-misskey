@@ -7,7 +7,7 @@ import signal
 import time
 from typing import Any
 
-from . import config, dsh_runner, prompts, store, sync
+from . import config, dsh_runner, notify_scan, prompts, store, sync
 
 LOG = logging.getLogger("mugi_runtime.worker")
 
@@ -67,6 +67,17 @@ def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool
     except Exception as exc:  # noqa: BLE001 - boundary for a long-running worker
         message = f"{type(exc).__name__}: {exc}"
         LOG.error("failed job=%s kind=%s error=%s", job["id"], job["kind"], message)
+        if job["kind"] in notify_scan.NOTIFY_JOB_KINDS:
+            try:
+                notify_scan.record_retry(job["kind"], job["payload"], message)
+            except Exception as retry_exc:  # noqa: BLE001 - keep the original failure visible
+                retry_error = f"{type(retry_exc).__name__}: {retry_exc}"
+                LOG.error(
+                    "failed to record notify retry job=%s error=%s",
+                    job["id"],
+                    retry_error,
+                )
+                message = f"{message} (retry record failed: {retry_error})"
         job_store.mark_failed(job["id"], message)
 
 
