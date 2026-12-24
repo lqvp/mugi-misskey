@@ -73,9 +73,10 @@ or writes the token.
 - `mugi_note` refuses a second reply to the same note unless `force=true`, and
   refuses replies to non-mutual accounts unless `force=true`. It adds the
   `@mention` for replies and records the reply in `ledger.json`.
-- `mugi_react` refuses unknown, sensitive, role-restricted, recently repeated
-  or cooldown-blocked reactions unless `force=true`. It removes an existing
-  `👀` ACK before adding the replacement, unless `keep_ack=true`.
+- `mugi_react` refuses unknown, sensitive or role-restricted emoji. It refuses
+  recently repeated or cooldown-blocked reactions unless `force=true`. It
+  removes an existing `👀` ACK before adding the replacement, unless
+  `keep_ack=true`.
 - `mugi_tl` and `mugi_api` refuse the local, hybrid and global timeline
   endpoints.
 - `mugi_check_replies` resolves pending replies and applies the `-2` affinity
