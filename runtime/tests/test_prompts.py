@@ -77,6 +77,29 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Do not compose the final Japanese reply text yourself", prompt)
         self.assertIn("do not silently fall back", prompt)
 
+    def test_webhook_prompt_is_scoped_to_the_triggering_thread(self):
+        prompt = prompts.build(
+            "webhook",
+            {"items": [{"id": "note:1", "type": "mention", "text": "hello", "thread_root_id": "root1"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("thread_root_id", prompt)
+        self.assertIn("handle only that thread here", prompt)
+        self.assertIn("Leave other threads for the periodic notify job", prompt)
+        self.assertIn("do not update the files/misskey-social/state.json cursor", prompt)
+        self.assertIn("root1", prompt)
+
+    def test_notify_prompt_owns_the_notification_cursor(self):
+        prompt = prompts.build(
+            "notify",
+            {"slot": "2026-12-24-12"},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("unprocessed mentions, replies, quotes, reactions and incoming follows", prompt)
+        self.assertIn("newer than the cursor in files/misskey-social/state.json", prompt)
+        self.assertIn("Save the new cursor", prompt)
+        self.assertIn("may cover multiple threads", prompt)
+
     def test_wander_prompt_contains_limits(self):
         prompt = prompts.build(
             "wander",

@@ -137,10 +137,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(item_id, str) or not item_id:
             item_id = result.get("run_id") or f"event:{time.time_ns()}"
         dedupe_key = f"webhook:{item_id}"
+        thread_root_id = item.get("thread_root_id")
+        session_key = (
+            f"thread:{thread_root_id}"
+            if isinstance(thread_root_id, str) and thread_root_id
+            else None
+        )
         job_payload = {
             "items": items,
             "run_id": result.get("run_id"),
             "received_at": time.time(),
+            "session_key": session_key,
         }
         job_id, created = self.server.job_store.enqueue("webhook", dedupe_key, job_payload)
         LOG.info(

@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/mugi/runtime
 Environment=PYTHONPATH=%h/mugi/runtime
-Environment=MUGI_SESSION_MODE=fresh
+Environment=MUGI_SESSION_MODE=thread
 EnvironmentFile=%h/.config/mugi/dsh.env
 EnvironmentFile=%h/.config/mugi/misskey.env
 EnvironmentFile=%h/.config/mugi/runtime.env

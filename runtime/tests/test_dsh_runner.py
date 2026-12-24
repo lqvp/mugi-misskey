@@ -1,11 +1,12 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from mugi_runtime import config, dsh_runner
+from mugi_runtime import config, dsh_runner, thread_sessions
 
 
 class DshRunnerTests(unittest.TestCase):
@@ -15,10 +16,12 @@ class DshRunnerTests(unittest.TestCase):
         self.state = root / "state"
         self.memory = root / "memory"
         self.memory.mkdir()
+        self.argv_log = root / "argv.log"
         self.script = root / "fake-dsh"
         self.script.write_text(
             "#!/usr/bin/env python3\n"
             "import json, sys\n"
+            f"open({str(self.argv_log)!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv) + '\\n')\n"
             "print(json.dumps({'type':'session','sessionId':'session-test'}))\n"
             "print(json.dumps({'type':'final','reason':{'kind':'completed'},'text':'OK'}))\n",
             encoding="utf-8",
@@ -29,6 +32,9 @@ class DshRunnerTests(unittest.TestCase):
             mock.patch.object(config, "CACHE_DIR", self.state / "cache"),
             mock.patch.object(config, "LOG_DIR", self.state / "logs"),
             mock.patch.object(config, "SESSION_FILE", self.state / "session_id"),
+            mock.patch.object(config, "THREAD_SESSIONS_FILE", self.state / "thread_sessions.json"),
+            mock.patch.object(config, "THREAD_SESSION_TTL_DAYS", 14),
+            mock.patch.object(config, "THREAD_SESSION_MAX", 500),
             mock.patch.object(config, "MEMORY_DIR", self.memory),
             mock.patch.object(config, "DSH_BIN", self.script),
             mock.patch.object(config, "DSH_HOME", root / "dsh-home"),
@@ -48,6 +54,85 @@ class DshRunnerTests(unittest.TestCase):
         result = dsh_runner.run_agent("hello", dry_run=False)
         self.assertEqual(result["session_id"], "session-test")
         self.assertEqual(config.SESSION_FILE.read_text(encoding="utf-8").strip(), "session-test")
+
+    def _argv_calls(self):
+        if not self.argv_log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.argv_log.read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+
+    def test_thread_mode_creates_and_resumes_a_thread_session(self):
+        with mock.patch.object(config, "SESSION_MODE", "thread"):
+            first = dsh_runner.run_agent(
+                "hello",
+                dry_run=False,
+                session_key="thread:root1",
+            )
+            second = dsh_runner.run_agent(
+                "hello again",
+                dry_run=False,
+                session_key="thread:root1",
+            )
+        self.assertEqual(first["session_id"], "session-test")
+        self.assertEqual(second["session_id"], "session-test")
+        calls = self._argv_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--session-id", calls[0])
+        self.assertIn("--session-id", calls[1])
+        self.assertEqual(calls[1][calls[1].index("--session-id") + 1], "session-test")
+        self.assertEqual(
+            thread_sessions.get("thread:root1"),
+            "session-test",
+        )
+
+    def test_thread_mode_uses_a_fresh_session_for_another_thread(self):
+        with mock.patch.object(config, "SESSION_MODE", "thread"):
+            dsh_runner.run_agent("one", dry_run=False, session_key="thread:root1")
+            dsh_runner.run_agent("two", dry_run=False, session_key="thread:root2")
+        calls = self._argv_calls()
+        self.assertNotIn("--session-id", calls[0])
+        self.assertNotIn("--session-id", calls[1])
+
+    def test_thread_mode_retries_fresh_when_the_saved_session_is_missing(self):
+        self.script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"open({str(self.argv_log)!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv) + '\\n')\n"
+            "if '--session-id' in sys.argv and sys.argv[sys.argv.index('--session-id') + 1] == 'session-missing':\n"
+            "    print(json.dumps({'type':'error','message':'session \\\"session-missing\\\" does not exist; omit --session-id to start a new Session'}))\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps({'type':'session','sessionId':'session-new'}))\n"
+            "print(json.dumps({'type':'final','reason':{'kind':'completed'},'text':'OK'}))\n",
+            encoding="utf-8",
+        )
+        self.script.chmod(0o755)
+        thread_sessions.remember("thread:root1", "session-missing", now=time.time())
+        with mock.patch.object(config, "SESSION_MODE", "thread"):
+            result = dsh_runner.run_agent("hello", dry_run=False, session_key="thread:root1")
+        self.assertEqual(result["session_id"], "session-new")
+        self.assertEqual(thread_sessions.get("thread:root1"), "session-new")
+        calls = self._argv_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--session-id", calls[0])
+        self.assertNotIn("--session-id", calls[1])
+
+    def test_thread_mode_does_not_save_a_failed_session(self):
+        self.script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "print(json.dumps({'type':'session','sessionId':'session-bad'}))\n"
+            "print(json.dumps({'type':'final','reason':{'kind':'error'}}))\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        self.script.chmod(0o755)
+        with mock.patch.object(config, "SESSION_MODE", "thread"):
+            with self.assertRaises(dsh_runner.AgentError):
+                dsh_runner.run_agent("hello", dry_run=False, session_key="thread:root1")
+        self.assertIsNone(thread_sessions.get("thread:root1"))
 
     def test_dry_run_does_not_call_dsh(self):
         result = dsh_runner.run_agent("hello", dry_run=True)

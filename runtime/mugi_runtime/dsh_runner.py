@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import subprocess
 import time
 from typing import Any
 
-from . import config
+from . import config, thread_sessions
+
+LOG = logging.getLogger("mugi_runtime.dsh_runner")
 
 
 class AgentError(RuntimeError):
@@ -41,16 +44,43 @@ def _write_debug_log(job_id: int | None, stdout: str, stderr: str) -> None:
             encoding="utf-8",
         )
         path.chmod(0o600)
-    except OSError:
-        pass
+    except OSError as exc:
+        LOG.warning("could not write dsh debug log: %s", exc)
 
 
-def run_agent(prompt: str, *, job_id: int | None = None, dry_run: bool | None = None) -> dict[str, Any]:
-    if dry_run is None:
-        dry_run = config.DRY_RUN
-    if dry_run:
-        return {"dry_run": True, "session_id": None, "reason": {"kind": "dry-run"}}
+def _parse_events(stdout: str) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    session_seen: str | None = None
+    final: dict[str, Any] | None = None
+    error_message: str | None = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "session":
+            value = event.get("sessionId")
+            if isinstance(value, str) and value:
+                session_seen = value
+        elif event.get("type") == "final":
+            final = event
+        elif event.get("type") == "error":
+            value = event.get("message")
+            if isinstance(value, str) and value:
+                error_message = value
+    return session_seen, final, error_message
 
+
+def _is_missing_session(outcome: dict[str, Any]) -> bool:
+    message = outcome.get("error_message") or outcome.get("stderr") or ""
+    return "session" in message and ("does not exist" in message or "unknown" in message)
+
+
+def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[str, Any]:
     config.ensure_state_dirs()
     env = os.environ.copy()
     env["DSH_HOME"] = str(config.DSH_HOME)
@@ -60,7 +90,6 @@ def run_agent(prompt: str, *, job_id: int | None = None, dry_run: bool | None = 
     env["MISSKEY_OWNER_ID"] = config.OWNER_ID
     env["MISSKEY_OWNER_ACCOUNT"] = config.OWNER_ACCOUNT
 
-    session_id = _read_session_id() if config.SESSION_MODE == "persistent" else None
     cmd = [
         str(config.DSH_BIN),
         "--profile",
@@ -88,50 +117,88 @@ def run_agent(prompt: str, *, job_id: int | None = None, dry_run: bool | None = 
     )
     try:
         stdout, stderr = proc.communicate(timeout=config.DSH_TIMEOUT_SECONDS)
+        timed_out = False
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         stdout, stderr = proc.communicate()
-        _write_debug_log(job_id, stdout or "", stderr or "")
-        raise AgentError("dsh timed out")
+        timed_out = True
 
-    session_seen: str | None = None
-    final: dict[str, Any] | None = None
-    for line in (stdout or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        if event.get("type") == "session":
-            value = event.get("sessionId")
-            if isinstance(value, str) and value:
-                session_seen = value
-        elif event.get("type") == "final":
-            final = event
+    session_seen, final, error_message = _parse_events(stdout or "")
+    return {
+        "returncode": proc.returncode,
+        "stdout": stdout or "",
+        "stderr": stderr or "",
+        "timed_out": timed_out,
+        "session_seen": session_seen,
+        "final": final,
+        "error_message": error_message,
+    }
+
+
+def run_agent(
+    prompt: str,
+    *,
+    job_id: int | None = None,
+    dry_run: bool | None = None,
+    session_key: str | None = None,
+) -> dict[str, Any]:
+    if dry_run is None:
+        dry_run = config.DRY_RUN
+    if dry_run:
+        return {
+            "dry_run": True,
+            "session_id": None,
+            "session_key": session_key,
+            "reason": {"kind": "dry-run"},
+        }
+
+    session_id: str | None = None
+    if config.SESSION_MODE == "persistent":
+        session_id = _read_session_id()
+    elif config.SESSION_MODE == "thread" and session_key:
+        session_id = thread_sessions.get(session_key)
+
+    used_thread_session = bool(
+        session_id and config.SESSION_MODE == "thread" and session_key
+    )
+    outcome = _invoke(prompt, session_id=session_id, job_id=job_id)
+    if used_thread_session and _is_missing_session(outcome):
+        LOG.warning("thread session missing for %s; starting a fresh session", session_key)
+        thread_sessions.forget(session_key)
+        session_id = None
+        outcome = _invoke(prompt, session_id=None, job_id=job_id)
+
+    session_seen = outcome["session_seen"]
+    final = outcome["final"]
 
     if session_seen and config.SESSION_MODE == "persistent" and not session_id:
         _write_session_id(session_seen)
 
-    if proc.returncode != 0 or final is None:
-        _write_debug_log(job_id, stdout or "", stderr or "")
+    if outcome["timed_out"]:
+        _write_debug_log(job_id, outcome["stdout"], outcome["stderr"])
+        raise AgentError("dsh timed out")
+
+    if outcome["returncode"] != 0 or final is None:
+        _write_debug_log(job_id, outcome["stdout"], outcome["stderr"])
         reason = final.get("reason") if isinstance(final, dict) else None
         kind = reason.get("kind") if isinstance(reason, dict) else None
-        raise AgentError(f"dsh failed rc={proc.returncode} reason={kind}")
+        raise AgentError(f"dsh failed rc={outcome['returncode']} reason={kind}")
 
     reason = final.get("reason") or {}
     if isinstance(reason, dict) and reason.get("kind") not in (None, "completed"):
-        _write_debug_log(job_id, stdout or "", stderr or "")
+        _write_debug_log(job_id, outcome["stdout"], outcome["stderr"])
         raise AgentError(f"dsh turn ended with {reason.get('kind')}")
+
+    if session_seen and config.SESSION_MODE == "thread" and session_key:
+        thread_sessions.remember(session_key, session_seen)
 
     return {
         "dry_run": False,
         "session_id": session_seen or session_id,
+        "session_key": session_key,
         "reason": reason,
+        "text": final.get("text"),
     }

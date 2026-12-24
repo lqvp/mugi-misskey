@@ -16,22 +16,51 @@ def _build_prompt(job: dict[str, Any]) -> str:
     return prompts.build(job["kind"], job["payload"], config.jst_iso())
 
 
+def _session_key(job: dict[str, Any]) -> str | None:
+    payload = job.get("payload") or {}
+    key = payload.get("session_key")
+    if isinstance(key, str) and key:
+        return key
+    items = payload.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            root = item.get("thread_root_id")
+            if isinstance(root, str) and root:
+                return f"thread:{root}"
+    return None
+
+
 def process_job(job: dict[str, Any], job_store: store.JobStore, *, dry_run: bool | None = None) -> None:
     prompt = _build_prompt(job)
+    session_key = _session_key(job)
     if dry_run is None:
         dry_run = config.DRY_RUN
     if dry_run:
-        LOG.info("dry-run job=%s kind=%s prompt_chars=%s", job["id"], job["kind"], len(prompt))
+        LOG.info(
+            "dry-run job=%s kind=%s session_key=%s prompt_chars=%s",
+            job["id"],
+            job["kind"],
+            session_key,
+            len(prompt),
+        )
         job_store.mark_done(job["id"])
         return
     try:
-        result = dsh_runner.run_agent(prompt, job_id=job["id"], dry_run=False)
+        result = dsh_runner.run_agent(
+            prompt,
+            job_id=job["id"],
+            dry_run=False,
+            session_key=session_key,
+        )
         committed = sync.sync_memory()
         LOG.info(
-            "done job=%s kind=%s session=%s committed=%s",
+            "done job=%s kind=%s session=%s session_key=%s committed=%s",
             job["id"],
             job["kind"],
             result.get("session_id"),
+            session_key,
             committed,
         )
         job_store.mark_done(job["id"])

@@ -64,6 +64,19 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mugi_thread` でトリガーノートのスレッドを再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。
 
+## スレッド単位の DSH セッション
+
+`MUGI_SESSION_MODE=thread` では、Webhook で届いたメンション・返信・引用の返信ツリーの根（thread root）ごとに DSH セッションを保存し、同じスレッドの続きを `--session-id` で再開します。thread root は `preflight` が `notes/show` の `replyId` を根までたどって決めます。取得に失敗したときの根はそのノートです。
+
+- セッションの対応表は `~/.local/state/mugi/thread_sessions.json` に置きます。キーは `thread:<thread root>`、値は DSH の session ID です。
+- 既定では 14 日使われなかった対応を削除し、直近 500 件だけを残します。`MUGI_THREAD_SESSION_TTL_DAYS` と `MUGI_THREAD_SESSION_MAX` で変えられます。
+- 保存したセッションが DSH に存在しないときは、対応表から消して新しいセッションで 1 回だけやり直します。
+- Webhook のプロンプトはトリガーのスレッドだけを扱い、`state.json` のカーソルは更新しません。通知チェックが全体のカーソルを管理します。
+- 通知チェック、TL 巡回、フォローやリアクションの Webhook は、ジョブが単一の返信ツリーに結びつかないため、新しいセッションで実行します。
+- DSH のセッション本体のコンパクションは DSH に任せます。対応表が古い参照を整理しても、DSH のセッションは削除しません。
+
+`systemd/mugi-worker.service` では `MUGI_SESSION_MODE=thread` を設定しています。
+
 ## モデル設定
 
 `mugi` プロファイルの `agent-default-model.reasoningEffort` は `medium` です。Fireworks のこのモデルは `off` / `low` / `medium` / `high` / `max` に対応しています。日常の返信には `medium`、複雑な調査には `high` が目安です。`max` は Bot の定型返信には過剰なので使いません。
@@ -93,9 +106,10 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 | `mugi_runtime/misskey_api.py` | `users/relation` と `notes/reactions/create` の呼び出し |
 | `mugi_runtime/worker.py` | キューを 1 件ずつ処理し、DSH を呼び、memory を同期する |
 | `mugi_runtime/scheduler.py` | 6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れる |
-| `mugi_runtime/preflight.py` | Devin 時代の preflight スクリプトを同じ環境変数契約で実行する |
+| `mugi_runtime/preflight.py` | preflight スクリプトを同じ環境変数契約で実行し、thread root を解決する |
 | `mugi_runtime/prompts.py` | Automation のプロンプトを DSH 用に読み替えたもの |
-| `mugi_runtime/dsh_runner.py` | `dsh --profile mugi --json` の起動 |
+| `mugi_runtime/dsh_runner.py` | `dsh --profile mugi --json` の起動とセッション再開 |
+| `mugi_runtime/thread_sessions.py` | 返信ツリーの根と DSH セッション ID の対応表 |
 | `mugi_runtime/sync.py` | `mugi-memory` の memory と private 設定を commit / push |
 | `mugi_runtime/store.py` | SQLite のジョブキューと日次カウンタ |
 | `preflight/` | 公開リポジトリの preflight スクリプト（`BOT_USERNAME` は環境変数） |
@@ -144,7 +158,7 @@ curl -sS -X POST http://127.0.0.1:8787/webhook \
   -d '{"server":"https://misskey.example.com","type":"mention","body":{"note":{"id":"test","text":"hi","user":{"id":"u1","username":"alice","host":null,"isBot":false}}}}'
 ```
 
-`MUGI_DRY_RUN=1` を付けると、worker は DSH を呼ばずにプロンプトだけを確認してジョブを完了にします。`MUGI_SESSION_MODE` の既定は `fresh` で、毎回新しい DSH セッションを使います。`persistent` は `--session-id` で再開しますが、DSH 0.3.0-rc.2 では `flush on a closed handle` が起きるため使いません。
+`MUGI_DRY_RUN=1` を付けると、worker は DSH を呼ばずにプロンプトだけを確認してジョブを完了にします。`MUGI_SESSION_MODE` の既定は `fresh` です。`thread` では返信ツリー単位で DSH セッションを再開します。`persistent` は単一のグローバルセッションを使いますが、現在は使いません。`systemd/mugi-worker.service` では `thread` を設定しています。
 
 ## 公開と Misskey Webhook
 
@@ -188,3 +202,4 @@ Misskey の Webhook テスト（`i/webhooks/test`）はダミーユーザーを�
 - 結果が不明な失敗は自動再試行しません。6 時間ごとの通知チェックで取りこぼしを拾います。
 - 会話本文やトークンを journald に出さないよう、ログはジョブの種類・ID・成否だけにしています。DSH のセッションログは専用の `DSH_HOME` に置きます。
 - receiver は `users/relation` と `notes/reactions/create` を Bot トークンで呼びます。トークンに必要な権限があるか確認してください。
+- `thread_sessions.json` に保存するのは thread root と DSH の session ID だけです。会話本文やトークンは保存しません。
