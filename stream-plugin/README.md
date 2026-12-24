@@ -13,7 +13,9 @@ long-lived DSH Web host and enqueues them into the existing mugi runtime queue.
   The stream plugin and the webhook receiver can run in parallel without
   double-enqueueing the same note or notification.
 - Reconnects with exponential backoff. Misskey streaming has no replay, so the
-  existing `notify` poll remains the catch-up path for missed events.
+  plugin calls `python3 -m mugi_runtime.cli notify-catchup` on each open. The
+  runtime rate-limits catch-up to once every 10 minutes. The existing `notify`
+  poll remains a second catch-up path.
 - Writes `~/.local/state/mugi/stream_status.json` so `/health` can expose
   `stream_connected`, `stream_last_event_at`, and `stream_last_error_at`.
 
