@@ -118,9 +118,12 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
   ```sh
   git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
   git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
+  git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout init --no-cone
+  git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout set '/*' '!private/'
   ```
 
 - メンテナンスジョブは `MUGI_MAINTENANCE_MODE=1` で起動し、DSH プラグインの `mugi_*` ツールをすべて拒否します。Misskey 投稿・リアクション・フォローはできません。プロンプトでも live のランタイム/プラグイン/プロファイル編集、main push、PRマージを禁止します。
+- `memory-organize` の worktree は `private/` を sparse-checkout で除外し、認証情報を読めないようにします。
 - `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
 - CLI は `python3 -m mugi_runtime.cli self-improve` と `python3 -m mugi_runtime.cli memory-organize`。スケジュールは `scheduler-plugin` が実行します。`/health` に `last_self_improve_queued_at` と `last_memory_organize_queued_at` を追加しました。
 - ワークスペースのパスは `MUGI_SELF_IMPROVE_WORKSPACE` / `MUGI_MEMORY_ORGANIZE_WORKSPACE`、タイムアウトは `MUGI_SELF_IMPROVE_TIMEOUT` / `MUGI_MEMORY_ORGANIZE_TIMEOUT` で変えられます。
