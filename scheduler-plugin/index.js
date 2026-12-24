@@ -42,11 +42,15 @@ export function createScheduler(ctx, options = {}) {
         const elapsed = Date.now() - started;
         if (error) {
           const detail = stderr ? `: ${String(stderr).trim()}` : '';
-          logger.error(`mugi-scheduler: ${command} failed after ${elapsed}ms: ${error.message}${detail}`);
+          const message = `mugi-scheduler: ${command} failed after ${elapsed}ms: ${error.message}${detail}`;
+          logger.error(message);
+          console.error(message);
           return;
         }
         const output = String(stdout ?? '').trim();
-        logger.info(`mugi-scheduler: ${command} finished in ${elapsed}ms${output ? `: ${output}` : ''}`);
+        const message = `mugi-scheduler: ${command} finished in ${elapsed}ms${output ? `: ${output}` : ''}`;
+        logger.info(message);
+        console.log(message);
       },
     );
   }
@@ -66,6 +70,7 @@ export function apply(ctx, config = {}) {
   const live = typeof config?.get === 'function' ? config.get() : (config ?? {});
   const scheduler = createScheduler(ctx, live);
   const intervalMs = live.intervalMs ?? 30000;
+  console.log(`mugi-scheduler: plugin loaded (intervalMs=${intervalMs})`);
   return ctx.effect(() => {
     scheduler.tick();
     const timer = setInterval(() => scheduler.tick(), intervalMs);
