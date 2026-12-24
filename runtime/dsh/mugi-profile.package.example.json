@@ -2,6 +2,8 @@
   "name": "dsh-profile-mugi",
   "private": true,
   "dependencies": {
+    "@deepseek-ai/dsh-browser-use": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-browser-use-playwright-mcp": "0.3.0-rc.2",
     "dsh-rustxng": "github:kgmkm/dsh-rustxng"
   },
   "dsh": {
