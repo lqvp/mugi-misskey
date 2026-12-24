@@ -365,7 +365,7 @@ Webhook 受信と streaming 受信は、同じ preflight・gate・dedupe・SQLit
 
 ## 制約
 
-- DM（`specified`）で届いたメンション・返信・引用は、LLM を通さず固定文 `すみません、DMでは反応できません。` を返します。`specified` の reaction / follow は固定文も送らず、エージェントにも渡しません。固定拒否は相互フォロー確認より前に動くため、非相互ユーザーにも返ります。
+- DM（`specified`）で届いたメンション・返信・引用は、オーナーを除き LLM を通さず固定文 `すみません、DMでは反応できません。` を返します。`specified` の reaction / follow は固定文も送らず、エージェントにも渡しません。オーナー（`MISSKEY_OWNER_ID` と `actor_id` が一致するユーザー）の specified は通常の LLM 処理に通します。固定拒否は相互フォロー確認より前に動くため、オーナー以外の非相互ユーザーにも返ります。
 - reaction は Webhook では届かないため、stream-plugin が接続しているときは streaming で処理し、切断中は 6 時間ごとの通知チェックまで遅れます。
 - 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - worker は 1 プロセスで、キューを直列に処理します。

@@ -56,12 +56,12 @@ Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保�
 
 ## DM（specified）の固定拒否
 
-`specified` の公開範囲で届いたメンション・返信・引用は、LLM のキューに入れず、固定文 `すみません、DMでは反応できません。` を `specified` の返信として返します。返信先は元のノート、宛先は送信者だけです。
+`specified` の公開範囲で届いたメンション・返信・引用は、オーナーを除き、LLM のキューに入れず、固定文 `すみません、DMでは反応できません。` を `specified` の返信として返します。返信先は元のノート、宛先は送信者だけです。オーナー（`MISSKEY_OWNER_ID` と `actor_id` が一致するユーザー）の specified は通常の LLM 処理に通します。
 
 - Webhook / streaming の event 経路と、notify から worker に入ったジョブの両方で止めます。`_prepare_job` の 👀 ACK より前に処理するため、リアクションは実行しません。
 - `specified` の reaction / follow 通知は固定文も送らず、エージェントにも渡さずに捨てます。
 - 固定返信は `fixed_replies` テーブルで重複を防ぎ、Webhook・streaming・notify のどこから同じ DM が来ても1回だけ返します。送信に失敗したときは claim を解放し、LLM には渡しません。
-- 固定拒否は相互フォロー確認のゲートより前に動くため、非相互ユーザーの DM にも固定文を返します。固定文の送信に失敗しても LLM は呼びません。
+- 固定拒否は相互フォロー確認のゲートより前に動くため、オーナー以外の非相互ユーザーの DM にも固定文を返します。オーナーの specified はゲートと通常のフローに任せます。固定文の送信に失敗しても LLM は呼びません。
 - 固定文は `runtime/mugi_runtime/specified.py` にあり、モデルやプロンプトの変更では変わりません。
 
 ## DSH プラグイン（Misskey 操作）
