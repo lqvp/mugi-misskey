@@ -1,6 +1,6 @@
 # mugi-runtime
 
-Misskey の Webhook を直接受け取り、定期実行のジョブとあわせて DSH の headless エージェントに渡す小さなランタイムです。Devin の Automation・Bot セッション・`memory_sync` を、`mugi-memory` を残したまま置き換えます。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールを使い、`mk.py` はフォールバックとして残しています。
+Misskey の Webhook を直接受け取り、定期実行のジョブとあわせて DSH の headless エージェントに渡す小さなランタイムです。Devin の Automation・Bot セッション・`memory_sync` を、`mugi-memory` を残したまま置き換えます。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールを使います。Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
 
 Cloudflare Worker は使いません。常時起動しているマシンで receiver を動かし、Cloudflare Tunnel で `misskey.example.com` から届くようにします。
 
@@ -37,11 +37,11 @@ Misskey
 検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
 ```
 
-`files/misskey-harness/mk.py` はフォールバックとして残しています。
+Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
 
 ## DSH プラグイン（Misskey 操作）
 
-Misskey の操作は、`plugin/` の Host プラグイン `mugi-dsh-plugin` が提供する `mugi_*` ツールで行います。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` があります。`ledger.json` と `affinity.json` は従来のファイルを共有しますが、形式は変えていません。`mk.py` はフォールバックです。
+Misskey の操作は、`plugin/` の Host プラグイン `mugi-dsh-plugin` が提供する `mugi_*` ツールで行います。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` があります。`ledger.json` と `affinity.json` は従来のファイルを共有しますが、形式は変えていません。
 
 `mugi` プロファイルへはプロファイルの `DSH_HOME` を指定して入れます。
 
@@ -263,13 +263,12 @@ worker は `~/.config/mugi/*.env`、`DSH_HOME/.credentials.yaml`、`DSH_HOME/pro
 2. `files/misskey-social/state.json` の `since` を開始時点の最新通知 ID に進める（古い通知を再処理しない場合）
 3. `mugi-worker.service` とタイマーを有効にする
 
-Devin 時代の Webhook は新しい Webhook を追加したあと不要なら削除します。
+移行前の Webhook は新しい Webhook を追加したあと不要なら削除します。
 
 Misskey の Webhook テスト（`i/webhooks/test`）はダミーユーザーを使うため、相互フォロー確認で 503 になることがあります。実ユーザーの mention で確認します。
 
 ## 注意
 
-- フォールバックの `mk.py` には書き込みスコープの制限がありません。最初はテスト用アカウントか読み取り専用トークンで確認してください。
 - 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - 会話本文やトークンを journald に出さないよう、ログはジョブの種類・ID・成否だけにしています。DSH のセッションログは専用の `DSH_HOME` に置きます。
 - receiver は `users/relation` と `notes/reactions/create` を Bot トークンで呼びます。トークンに必要な権限があるか確認してください。
