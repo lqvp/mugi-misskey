@@ -1,7 +1,5 @@
 # Misskey CLI（mk.py）
 
-> Devin 版の参考資料です。記載の設定・コマンド・権限は現行運用にそのまま適用しません。[現行プレイブック](../social/CURRENT-PLAYBOOK.md)を参照してください。
-
 Bot が自分の Misskey アカウントを操作するための CLI です。Python 標準ライブラリだけで動くので、インストールは要りません。
 
 ## 使い方
@@ -10,23 +8,22 @@ Bot が自分の Misskey アカウントを操作するための CLI です。Py
 
 ```
 exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
-     env={"MISSKEY_HOST": "https://misskey.example",
+     env={"MISSKEY_HOST": "https://misskey.example.com",
           "MISSKEY_TOKEN": "secret:<scope>:MISSKEY_TOKEN"})
 ```
 
 | 環境変数 | 内容 |
 | --- | --- |
-| `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example`） |
-| `MISSKEY_TOKEN` | アクセストークン |
+| `MISSKEY_HOST` | インスタンスの URL（既定値はダミーの `https://misskey.example.com`） |
+| `MISSKEY_TOKEN` | アクセストークン（`MISSKEY_MUGI_TOKEN` があればそちらを優先） |
 | `MISSKEY_OWNER_ID` | 運用者のローカルユーザー ID（相互フォローとリアクション間隔の例外判定に使う） |
 | `MISSKEY_OWNER_ACCOUNT` | 運用者のアカウント（既定はダミーの `@owner`。好感度を 100 に固定する） |
-| `MISSKEY_WRITE_SCOPE` | 書き込み許可スコープのカンマ区切り一覧。既定は未設定（書き込み拒否） |
 
 | コマンド | 内容 |
 | --- | --- |
 | `me` | 自分のプロフィール |
 | `note "本文" [--cw 注意書き] [--visibility home] [--reply ID] [--renote ID] [--file 画像パス]` | 投稿（本文を `-` にすると標準入力から読む。`--reply` は、相手が自分以外なら先頭に `@user` か `@user@host` を自動で付ける） |
-| `delete ID` / `react ID 👍 [--replace-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` は既定で残り、明示的に `--replace-ack` を指定した場合だけ差し替える。`--keep-ack` は互換用のno-op） |
+| `delete ID` / `react ID 👍 [--keep-ack]` | 削除・リアクション（カスタム絵文字は `react ID :arigato:`。既存の `👀` があれば自動で外してから差し替える） |
 | `unreact ID [絵文字]` | リアクションの削除 |
 | `ack ID [絵文字] [--force]` | 受信時の即リアクション（既定 `👀`。クールダウンや直近重複の対象外） |
 | `relation @alice` / `relation USER_ID` | 相手とのフォロー関係。自分がフォローしていれば `isFollowing`、相手にフォローされていれば `isFollowed`、両方なら `isMutual` が `true` |
@@ -39,20 +36,16 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 | `follow @alice` / `unfollow @alice` | フォロー |
 | `upload パス` | ドライブにアップロード |
 | `profile [--name] [--bio] [--avatar パス] [--banner パス] [--field 名前=値] [--bot true] [--pin ID]` | プロフィール更新 |
-| `api エンドポイント '{"json":1}'` | 読み取り許可リスト内の API のみ呼ぶ（`@file.json` も可） |
+| `api エンドポイント '{"json":1}'` | 任意の API を呼ぶ（`@file.json` も可） |
 
 `--raw` を付けると生の JSON を出します。API の一覧は各インスタンスの `/api-doc` にあります。
 
-## 安全既定値
+`ack` と `note --reply` の対象は、運用者か相互フォローの相手に限ります。`--force` は相互フォローの確認を省き、`note --reply` では重複チェックも省きます。`api` は任意 endpoint を呼べる保守用の逃げ道です。どちらもガードを越える手段なので、通常の通知処理や他者の文章をきっかけにした操作では使わず、運用者が明示した保守作業に限ります。
 
-- API 直呼びは `emojis`, `i`, `i/notifications`, `notes/show`, `notes/timeline`, `users/relation`, `users/show`, `users/notes` の読み取り許可リストに限定します。ローカル・ハイブリッド・グローバルのタイムラインや、未登録 endpoint は拒否します。
-- 1プロセスあたりの読み取りは最大8回、通知は最大3ページ、ページ件数は最大30です。これはプロセス単位の上限で、複数起動をまたぐ共有予算ではありません。
-- 投稿・返信・引用・リアクション・削除・フォロー・プロフィール変更・アップロードは、該当する `MISSKEY_WRITE_SCOPE` がない限り拒否します。有効値は `post`, `reply`, `renote`, `react`, `ack`, `unreact`, `delete`, `follow`, `unfollow`, `profile`, `upload` です。`api` コマンドからの書き込みは、スコープを設定しても拒否します。
-- HTTP 429、通信エラーを含め、自動再試行はしません。結果が不明なときは状態を確認してから次の操作を判断してください。
-- `note --reply` と `react` は履歴を `ledger.json` に記録し、`note --reply` は相手への返信を `pending_replies` にも残します。これらのローカル記録は複数プロセス間の排他制御ではありません。
+巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は重複や連投を防ぐため履歴を `ledger.json` に記録し、`note --reply` は運用者以外への返信を `pending_replies` にも残します。`ack` は受信直後の応答確認用で、`ledger.json` には記録しません。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
 
 ## 注意
 
-- Cloudflare を前段に置いたインスタンスは、Python 既定の User-Agent（`Python-urllib`）を 403 で弾くことがあります。`mk.py` は独自の User-Agent を付けます。
-- HTTP 429 や通信エラーでは自動再試行せず、その呼び出しで停止します。
+- Cloudflare を前段に置いたインスタンス（misskey.vip など）は、Python 既定の User-Agent（`Python-urllib`）を 403 で弾くことがあります。`mk.py` は独自の User-Agent を付けて回避しています。
+- HTTP 429 が返ったら、2 秒、4 秒と間をあけて再試行します。
 - Bot として動かすアカウントには、`profile --bot true` で bot フラグを付けておきます。

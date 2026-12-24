@@ -1,7 +1,5 @@
 # Misskey → Devin リレー（Cloudflare Worker）
 
-> Devin 版の参考資料です。記載の設定・コマンド・権限は現行運用にそのまま適用しません。[現行プレイブック](../social/CURRENT-PLAYBOOK.md)を参照してください。
-
 Misskey のイベントを、数秒で Devin の Automation に届けるための Worker です。役割は 2 つあります。
 
 ## 1. Webhook の中継（`POST /`）
