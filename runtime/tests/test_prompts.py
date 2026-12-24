@@ -169,7 +169,8 @@ class PromptTests(unittest.TestCase):
         self.assertIn("dsh --profile mugi --dump-config", prompt)
         self.assertIn("report needed restarts", prompt)
         self.assertIn("do not run git in mugi-memory", prompt)
-        self.assertIn("use a branch and PR", prompt)
+        self.assertIn("create a branch and PR", prompt)
+        self.assertIn("merge only when the owner explicitly asks", prompt)
 
     def test_unknown_kind_raises(self):
         with self.assertRaises(ValueError):

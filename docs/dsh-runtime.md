@@ -102,7 +102,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 ### むぎ自身のハーネス編集
 
-`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できます。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻します。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチと PR を使います。
+`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できる立場です。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
 
 ### 通知チェックの分割
 
