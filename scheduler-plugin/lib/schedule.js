@@ -38,8 +38,7 @@ export function dueCommands(date = new Date(), lastFired = {}) {
     due.push({ command: 'wander', key });
   }
   if (
-    parts.weekday === 'Sun'
-    && parts.hour === '04'
+    parts.hour === '04'
     && parts.minute === '00'
     && lastFired['self-improve'] !== key
   ) {

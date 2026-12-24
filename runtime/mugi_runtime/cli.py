@@ -13,7 +13,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("worker", help="run the single-flight job worker")
     sub.add_parser("notify", help="enqueue the 6-hour notification check")
     sub.add_parser("wander", help="run the wander preflight and enqueue a job")
-    sub.add_parser("self-improve", help="enqueue the weekly self-improvement job")
+    sub.add_parser("self-improve", help="enqueue the daily self-improvement job")
     sub.add_parser("memory-organize", help="enqueue the daily memory housekeeping job")
     args = parser.parse_args(argv)
 
