@@ -100,8 +100,11 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
         "never",
         "--add-dir",
         str(config.CACHE_DIR),
-        "--json",
     ]
+    for path in config.HARNESS_DIRS:
+        if path.is_dir():
+            cmd.extend(["--add-dir", str(path)])
+    cmd.append("--json")
     if session_id:
         cmd.extend(["--session-id", session_id])
     cmd.append(prompt)

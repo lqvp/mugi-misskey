@@ -35,9 +35,12 @@ for _name in ("dsh.env", "misskey.env", "runtime.env", "gate.env"):
 RUNTIME_DIR = Path(os.environ.get("MUGI_RUNTIME_DIR", HOME / "mugi/runtime"))
 MEMORY_DIR = Path(os.environ.get("MUGI_MEMORY_DIR", HOME / "mugi/mugi-memory"))
 MISSKEY_REPO_DIR = Path(os.environ.get("MUGI_MISSKEY_DIR", HOME / "mugi/mugi-misskey"))
+PLUGIN_DIR = Path(os.environ.get("MUGI_PLUGIN_DIR", HOME / "mugi/dsh-plugin"))
 DSH_HOME = Path(os.environ.get("DSH_HOME", HOME / ".local/share/mugi/dsh-home"))
 DSH_PROFILE = os.environ.get("MUGI_DSH_PROFILE", "mugi")
+DSH_PROFILE_DIR = DSH_HOME / "profiles" / DSH_PROFILE
 DSH_BIN = Path(os.environ.get("MUGI_DSH_BIN", HOME / ".local/bin/dsh"))
+HARNESS_DIRS = (RUNTIME_DIR, PLUGIN_DIR, DSH_PROFILE_DIR, MISSKEY_REPO_DIR)
 STATE_DIR = Path(os.environ.get("MUGI_STATE_DIR", HOME / ".local/state/mugi"))
 CACHE_DIR = STATE_DIR / "cache"
 LOG_DIR = STATE_DIR / "logs"

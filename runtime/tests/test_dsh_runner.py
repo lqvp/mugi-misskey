@@ -134,6 +134,20 @@ class DshRunnerTests(unittest.TestCase):
                 dsh_runner.run_agent("hello", dry_run=False, session_key="thread:root1")
         self.assertIsNone(thread_sessions.get("thread:root1"))
 
+    def test_harness_dirs_are_added_to_the_dsh_command(self):
+        harness = Path(self.tmp.name) / "harness"
+        harness.mkdir()
+        missing = Path(self.tmp.name) / "missing"
+        with mock.patch.object(config, "HARNESS_DIRS", (harness, missing)):
+            dsh_runner.run_agent("hello", dry_run=False)
+        calls = self._argv_calls()
+        self.assertEqual(len(calls), 1)
+        args = calls[0]
+        dirs = [args[i + 1] for i, value in enumerate(args) if value == "--add-dir"]
+        self.assertIn(str(config.CACHE_DIR), dirs)
+        self.assertIn(str(harness), dirs)
+        self.assertNotIn(str(missing), dirs)
+
     def test_dry_run_does_not_call_dsh(self):
         result = dsh_runner.run_agent("hello", dry_run=True)
         self.assertTrue(result["dry_run"])
