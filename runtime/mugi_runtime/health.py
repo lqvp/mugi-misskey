@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import time
 from datetime import datetime, time as dt_time
 from typing import Any
@@ -50,6 +51,7 @@ def _length(loader) -> int | None:
 def health_payload(job_store: Any, now: float | None = None) -> dict[str, Any]:
     now_ts = time.time() if now is None else now
     sync_state = sync.read_sync_state()
+    stream = _stream_status(now_ts)
     return {
         "ok": True,
         "jobs": job_store.counts(),
@@ -63,4 +65,24 @@ def health_payload(job_store: Any, now: float | None = None) -> dict[str, Any]:
         "last_sync_ok": sync_state.get("ok") if sync_state else None,
         "sync_failed": len(job_store.sync_failed_jobs()),
         "wander_circuit_open": wander_circuit_open(job_store, now_ts),
+        "stream_connected": stream.get("connected", False),
+        "stream_last_event_at": stream.get("last_event_at"),
+        "stream_last_error_at": stream.get("last_error_at"),
+    }
+
+
+def _stream_status(now_ts: float) -> dict[str, Any]:
+    try:
+        raw = json.loads(config.STREAM_STATUS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    updated = raw.get("updated_at")
+    fresh = isinstance(updated, (int, float)) and now_ts - updated <= 120
+    connected = bool(raw.get("connected")) and fresh
+    return {
+        "connected": connected,
+        "last_event_at": raw.get("last_event_at"),
+        "last_error_at": raw.get("last_error_at"),
     }

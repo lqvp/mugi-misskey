@@ -1,4 +1,5 @@
 import fcntl
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ class HealthTests(unittest.TestCase):
             mock.patch.object(config, "NOTIFY_RETRY_PATH", root / "notify_retry.json"),
             mock.patch.object(config, "NOTIFY_DEAD_LETTER_PATH", root / "notify_dead_letter.json"),
             mock.patch.object(config, "SYNC_STATE_PATH", root / "sync_state.json"),
+            mock.patch.object(config, "STREAM_STATUS_PATH", root / "stream_status.json"),
         ]
         for patch in self.patches:
             patch.start()
@@ -43,6 +45,37 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(payload["dead_letter_len"], 0)
         self.assertTrue(payload["last_sync_ok"])
         self.assertFalse(payload["wander_circuit_open"])
+        self.assertFalse(payload["stream_connected"])
+        self.assertIsNone(payload["stream_last_event_at"])
+
+    def test_stream_status_is_read_from_the_status_file(self):
+        config.STREAM_STATUS_PATH.write_text(
+            json.dumps(
+                {
+                    "connected": True,
+                    "updated_at": 10**10 - 10,
+                    "last_event_at": 10**10 - 20,
+                    "last_error_at": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        payload = health.health_payload(self.store, now=10**10)
+        self.assertTrue(payload["stream_connected"])
+        self.assertEqual(payload["stream_last_event_at"], 10**10 - 20)
+        config.STREAM_STATUS_PATH.write_text(
+            json.dumps(
+                {
+                    "connected": True,
+                    "updated_at": 10**10 - 300,
+                    "last_event_at": 10**10 - 20,
+                    "last_error_at": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        payload = health.health_payload(self.store, now=10**10)
+        self.assertFalse(payload["stream_connected"])
 
     def test_circuit_opens_after_recent_failures(self):
         for index in range(5):
