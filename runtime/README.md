@@ -128,7 +128,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `web` プロファイルの `cordis.patch.yml` に Sarashina プロバイダと `subagent-model-selection-settings` も追加します。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセットから、`mugi_*` ツールは Host プラグインから入ります。ブラウザツールと RustXNG は含みません。必要なら `web` プロファイルに追加します。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
+プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツールは Host プラグインの担当です。ブラウザツールと RustXNG は含みません。必要なら `web` プロファイルに追加します。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
 
 ## モデル設定
 
