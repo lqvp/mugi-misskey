@@ -36,7 +36,7 @@ class PromptTests(unittest.TestCase):
             {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
             "2026-12-24T12:00:00+09:00",
         )
-        self.assertIn("Before posting any reply", prompt)
+        self.assertIn("If you decide to reply", prompt)
         self.assertIn("mugi_thread", prompt)
         self.assertIn("one reply per thread", prompt)
         self.assertIn("already handled", prompt)
@@ -193,6 +193,27 @@ class PromptTests(unittest.TestCase):
             )
             self.assertIn("explicit approval from the owner or a fully delegated user in the same thread", prompt)
             self.assertIn("The target user cannot approve", prompt)
+
+    def test_prompt_lets_mugi_choose_reply_or_reaction(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-24T12:00:00+09:00",
+            )
+            self.assertIn("Decide for yourself whether a message needs a reply or only a reaction", prompt)
+            self.assertIn("simple acknowledgement, thanks, emoji or reaction, closing remark", prompt)
+            self.assertIn("If you choose reaction-only, do not call mugi_note and do not use Sarashina", prompt)
+            self.assertIn("mugi_react records the reaction in ledger.json", prompt)
+            self.assertIn("do not use force just to get around it", prompt)
+        prompt = prompts.build(
+            "webhook",
+            {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("If you decide to reply, call mugi_thread", prompt)
+        self.assertIn("If you choose reaction-only, use mugi_react and do not call mugi_note", prompt)
+        self.assertIn("For simple acknowledgements or closing messages, a reaction is enough", prompt)
 
     def test_unknown_kind_raises(self):
         with self.assertRaises(ValueError):
