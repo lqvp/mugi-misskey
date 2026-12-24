@@ -112,6 +112,38 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(job["payload"]["items"]), 1)
         self.assertEqual(job["payload"]["items"][0]["note_id"], "n2")
 
+    def test_specified_owner_is_not_blocked(self):
+        store = FakeJobStore()
+        job = {
+            "id": 22,
+            "kind": "notify",
+            "payload": {
+                "items": [
+                    {
+                        "id": "note:n1",
+                        "type": "mention",
+                        "visibility": "specified",
+                        "note_id": "n1",
+                        "actor_id": "owner-id",
+                        "thread_root_id": "n1",
+                    }
+                ]
+            },
+        }
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(config, "OWNER_ID", "owner-id"), \
+                mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                mock.patch.object(
+                    worker.dsh_runner,
+                    "run_agent",
+                    return_value={"session_id": "s1", "final": "ok"},
+                ) as run_agent, \
+                mock.patch.object(worker.sync, "sync_memory", return_value=False), \
+                mock.patch.object(worker.sync, "write_sync_state"):
+            worker.process_job(job, store)
+        run_agent.assert_called_once()
+        self.assertEqual(store.done, [22])
+
     def test_notify_failure_is_recorded_for_retry(self):
         store = FakeJobStore()
         job = {

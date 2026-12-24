@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from . import misskey_api
+from . import config, misskey_api
 
 LOG = logging.getLogger("mugi_runtime.specified")
 SPECIFIED_TEXT = "すみません、DMでは反応できません。"
@@ -13,6 +13,15 @@ NOTE_TYPES = {"mention", "reply", "quote"}
 
 class SpecifiedReplyError(RuntimeError):
     """The fixed refusal could not be posted."""
+
+
+def is_owner(item: dict[str, Any]) -> bool:
+    actor_id = item.get("actor_id")
+    return (
+        isinstance(actor_id, str)
+        and bool(actor_id)
+        and actor_id == config.OWNER_ID
+    )
 
 
 def fixed_reply_payload(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -36,6 +45,8 @@ def fixed_reply_payload(item: dict[str, Any]) -> dict[str, Any] | None:
 def handle_item(job_store: Any, item: dict[str, Any], source: str = "event") -> bool:
     """Return True when the item was blocked as a specified note/event."""
     if not isinstance(item, dict) or item.get("visibility") != "specified":
+        return False
+    if is_owner(item):
         return False
     if item.get("type") not in NOTE_TYPES:
         LOG.info(
