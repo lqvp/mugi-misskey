@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mugi-ts-'));
+process.env.HOME = root;
+process.env.MUGI_ENV_DIR = path.join(root, '.config/mugi');
+process.env.MUGI_STATE_DIR = path.join(root, 'state');
+process.env.MUGI_RUNTIME_DIR = path.join(root, 'runtime');
+process.env.MUGI_MEMORY_DIR = path.join(root, 'memory');
+process.env.DSH_HOME = path.join(root, 'dsh-home');
+process.env.MISSKEY_HOST = 'https://example.test';
+process.env.BOT_USERNAME = 'examplebot';
+process.env.MISSKEY_OWNER_ID = 'owner';
+process.env.MISSKEY_TOKEN = 'test-token';
+process.env.MUGI_PRIVILEGED_USERS = JSON.stringify({ actor1: null });
+process.env.MUGI_FIXED_REPLY_DAILY_LIMIT = '1';
+process.env.MUGI_DRY_RUN = '1';
+fs.mkdirSync(process.env.MUGI_ENV_DIR, { recursive: true });
+
+const config = await import('../src/config.ts');
+const store = await import('../src/store.ts');
+const specified = await import('../src/specified.ts');
+const events = await import('../src/events.ts');
+const notify_scan = await import('../src/notify_scan.ts');
+const scheduler = await import('../src/scheduler.ts');
+const retention = await import('../src/retention.ts');
+const worker = await import('../src/worker.ts');
+
+const calls: Array<{ url: string; body: any }> = [];
+globalThis.fetch = (async (input: any, init?: any) => {
+  const url = String(input);
+  const body = init?.body ? JSON.parse(init.body) : null;
+  calls.push({ url, body });
+  if (url.endsWith('/api/i/notifications')) return new Response('[]', { status: 200 });
+  return new Response('{}', { status: 200 });
+}) as any;
+
+function specifiedItem(noteId: string, actorId = 'actor1') {
+  return {
+    id: `note:${noteId}`,
+    type: 'mention',
+    visibility: 'specified',
+    note_id: noteId,
+    actor_id: actorId,
+    actor_host: null,
+  };
+}
+
+test('job store deduplicates and prunes', () => {
+  const db = new store.JobStore(path.join(root, 'jobs.sqlite3'));
+  const [id, created] = db.enqueue('webhook', 'k1', { items: [] });
+  assert.equal(created, true);
+  assert.ok(id);
+  const [, duplicate] = db.enqueue('webhook', 'k1', { items: [] });
+  assert.equal(duplicate, false);
+  assert.equal(db.counts().queued, 1);
+  const job = db.claimNext();
+  assert.equal(job?.id, id);
+  db.markDone(job!.id);
+  assert.equal(db.counts().done, 1);
+  const result = db.prune({ doneBefore: Date.now() / 1000 + 100, failedBefore: 0, claimBefore: 0, dayBefore: '9999-12-31' });
+  assert.equal(result.jobs_done, 1);
+  db.close();
+});
+
+test('specified fixed reply is deduplicated and rate limited', async () => {
+  calls.length = 0;
+  const db = new store.JobStore(path.join(root, 'specified.sqlite3'));
+  assert.equal(await specified.handleItem(db, specifiedItem('n1')), true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/notes\/create$/);
+  assert.equal(calls[0].body.visibility, 'specified');
+  assert.equal(calls[0].body.replyId, 'n1');
+  assert.deepEqual(calls[0].body.visibleUserIds, ['actor1']);
+  assert.equal(calls[0].body.text, specified.SPECIFIED_TEXT);
+  assert.equal(await specified.handleItem(db, specifiedItem('n1')), true);
+  assert.equal(calls.length, 1);
+  assert.equal(await specified.handleItem(db, specifiedItem('n2')), true);
+  assert.equal(calls.length, 1);
+  db.close();
+});
+
+test('owner specified is not blocked', async () => {
+  calls.length = 0;
+  const db = new store.JobStore(path.join(root, 'owner.sqlite3'));
+  assert.equal(await specified.handleItem(db, specifiedItem('n1', 'owner')), false);
+  assert.equal(calls.length, 0);
+  db.close();
+});
+
+test('events accepts public mention and blocks specified mention', async () => {
+  calls.length = 0;
+  const db = new store.JobStore(path.join(root, 'events.sqlite3'));
+  const payload = {
+    server: config.MISSKEY_HOST,
+    type: 'mention',
+    body: {
+      note: {
+        id: 'n1',
+        text: 'hello',
+        visibility: 'public',
+        user: { id: 'actor1', username: 'actor1', host: null },
+      },
+    },
+  };
+  const accepted = await events.acceptEvent(db, payload, 'test');
+  assert.equal(accepted.queued, true);
+  assert.equal(accepted.type, 'mention');
+  const specifiedPayload = {
+    server: config.MISSKEY_HOST,
+    type: 'mention',
+    body: {
+      note: {
+        id: 'n2',
+        text: 'secret',
+        visibility: 'specified',
+        user: { id: 'actor2', username: 'actor2', host: null },
+      },
+    },
+  };
+  const blocked = await events.acceptEvent(db, specifiedPayload, 'test');
+  assert.equal(blocked.run, false);
+  assert.equal(blocked.reason, 'specified-blocked');
+  assert.equal(db.counts().queued, 1);
+  assert.equal(calls.length, 1);
+  db.close();
+});
+
+test('notification mapping and catch-up rate limit', async () => {
+  config.ensureStateDirs();
+  const item = notify_scan.notificationItem({
+    id: 'notif1',
+    type: 'follow',
+    user: { id: 'actor3', username: 'actor3', host: null },
+  });
+  assert.equal(item.type, 'follow');
+  assert.equal(item.actor, '@actor3');
+  fs.writeFileSync(config.NOTIFY_SCAN_PATH, JSON.stringify({ since: 'n1', pending: null }));
+  calls.length = 0;
+  const now = new Date('2026-12-25T00:00:00+09:00');
+  assert.equal(await scheduler.enqueueNotifyCatchup(now), 'no-notifications');
+  assert.equal(await scheduler.enqueueNotifyCatchup(now), 'skipped');
+  assert.equal(calls.filter((call) => call.url.endsWith('/api/i/notifications')).length, 1);
+});
+
+test('retention removes old reports', () => {
+  fs.mkdirSync(config.REPORT_DIR, { recursive: true });
+  const oldFile = path.join(config.REPORT_DIR, 'old.md');
+  const newFile = path.join(config.REPORT_DIR, 'new.md');
+  fs.writeFileSync(oldFile, 'old');
+  fs.writeFileSync(newFile, 'new');
+  const now = config.jstNow();
+  const oldTime = new Date(now.getTime() - (config.RETENTION_REPORT_DAYS + 1) * 86400 * 1000);
+  fs.utimesSync(oldFile, oldTime, oldTime);
+  const result = retention.prune(now);
+  assert.equal(result.reports, 1);
+  assert.equal(fs.existsSync(oldFile), false);
+  assert.equal(fs.existsSync(newFile), true);
+});
+
+test('worker dry-run marks a job done without DSH', async () => {
+  const db = new store.JobStore(path.join(root, 'worker.sqlite3'));
+  db.enqueue('webhook', 'w1', { items: [{ type: 'mention', note_id: 'n1', actor_id: 'actor1' }] });
+  const job = db.claimNext()!;
+  await worker.processJob(job, db, true);
+  assert.equal(db.counts().done, 1);
+  db.close();
+});

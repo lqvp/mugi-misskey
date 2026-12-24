@@ -1,0 +1,235 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import * as config from './config.ts';
+import * as thread_sessions from './thread_sessions.ts';
+
+export class AgentError extends Error {}
+
+const LOG_RETENTION_COUNT = 100;
+const LOG_RETENTION_DAYS = 14;
+
+function readSessionId(): string | null {
+  try {
+    const value = fs.readFileSync(config.SESSION_FILE, 'utf8').trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionId(sessionId: string): void {
+  config.ensureStateDirs();
+  const tmp = `${config.SESSION_FILE}.tmp`;
+  fs.writeFileSync(tmp, `${sessionId}\n`, 'utf8');
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, config.SESSION_FILE);
+}
+
+function rotateDebugLogs(): void {
+  try {
+    const logs = fs.readdirSync(config.LOG_DIR)
+      .filter((name) => /^dsh-.*\.log$/.test(name))
+      .map((name) => ({ path: path.join(config.LOG_DIR, name), mtime: fs.statSync(path.join(config.LOG_DIR, name)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+    const cutoff = Date.now() - LOG_RETENTION_DAYS * 86400 * 1000;
+    for (let i = 0; i < logs.length; i += 1) {
+      if (i >= LOG_RETENTION_COUNT || logs[i].mtime < cutoff) {
+        try { fs.unlinkSync(logs[i].path); } catch { /* advisory */ }
+      }
+    }
+  } catch {
+    // Advisory.
+  }
+}
+
+function writeDebugLog(jobId: number | null, stdout: string, stderr: string): void {
+  try {
+    config.ensureStateDirs();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}T${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const file = path.join(config.LOG_DIR, `dsh-${stamp}-${jobId ?? 'manual'}.log`);
+    fs.writeFileSync(file, `=== stdout ===\n${stdout}\n=== stderr ===\n${stderr}`, 'utf8');
+    fs.chmodSync(file, 0o600);
+    rotateDebugLogs();
+  } catch {
+    // Advisory.
+  }
+}
+
+function parseEvents(stdout: string): { sessionSeen: string | null; final: any; errorMessage: string | null } {
+  let sessionSeen: string | null = null;
+  let final: any = null;
+  let errorMessage: string | null = null;
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    let event: any;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (!event || typeof event !== 'object') continue;
+    if (event.type === 'session' && typeof event.sessionId === 'string' && event.sessionId) sessionSeen = event.sessionId;
+    else if (event.type === 'final') final = event;
+    else if (event.type === 'error' && typeof event.message === 'string' && event.message) errorMessage = event.message;
+  }
+  return { sessionSeen, final, errorMessage };
+}
+
+function isMissingSession(outcome: any): boolean {
+  const message = `${outcome.errorMessage || outcome.stderr || ''}`;
+  return message.includes('session') && (message.includes('does not exist') || message.includes('unknown'));
+}
+
+type InvokeOptions = {
+  sessionId: string | null;
+  jobId: number | null;
+  workspace?: string;
+  addDirs?: string[] | null;
+  memoryDir?: string;
+  maintenance?: boolean;
+  timeout?: number;
+};
+
+function invoke(prompt: string, options: InvokeOptions): Promise<any> {
+  config.ensureStateDirs();
+  const workspace = options.workspace || config.MEMORY_DIR;
+  const memoryDir = options.memoryDir || config.MEMORY_DIR;
+  const env = { ...process.env } as Record<string, string>;
+  env.DSH_HOME = config.DSH_HOME;
+  env.XDG_CACHE_HOME = config.CACHE_DIR;
+  env.BOT_USERNAME = config.BOT_USERNAME;
+  env.MISSKEY_HOST = config.MISSKEY_HOST;
+  env.MISSKEY_OWNER_ID = config.OWNER_ID;
+  env.MISSKEY_OWNER_ACCOUNT = config.OWNER_ACCOUNT;
+  env.MUGI_MEMORY_DIR = memoryDir;
+  if (options.maintenance) env.MUGI_MAINTENANCE_MODE = '1';
+  else delete env.MUGI_MAINTENANCE_MODE;
+
+  const cmd = [
+    config.DSH_BIN,
+    '--profile', config.DSH_PROFILE,
+    '--permission-mode', 'workspace-write',
+    '--approval-policy', 'never',
+    '--add-dir', config.CACHE_DIR,
+  ];
+  const dirs = options.addDirs === undefined || options.addDirs === null ? config.HARNESS_DIRS : options.addDirs;
+  for (const dir of dirs) {
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cmd.push('--add-dir', dir);
+  }
+  cmd.push('--json');
+  if (options.sessionId) cmd.push('--session-id', options.sessionId);
+  cmd.push('-');
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd[0], cmd.slice(1), {
+      cwd: workspace,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+      try { child.stdin?.destroy(); } catch { /* ignore */ }
+    }, (options.timeout || config.DSH_TIMEOUT_SECONDS) * 1000);
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const parsed = parseEvents(stdout);
+      resolve({
+        returncode: code ?? -1,
+        stdout,
+        stderr,
+        timedOut,
+        sessionSeen: parsed.sessionSeen,
+        final: parsed.final,
+        errorMessage: parsed.errorMessage,
+      });
+    });
+    child.stdin.end(prompt);
+  });
+}
+
+export async function runAgent(
+  prompt: string,
+  options: {
+    jobId?: number | null;
+    dryRun?: boolean;
+    sessionKey?: string | null;
+    workspace?: string;
+    addDirs?: string[] | null;
+    memoryDir?: string;
+    maintenance?: boolean;
+    fresh?: boolean;
+    timeout?: number;
+  } = {},
+): Promise<any> {
+  const dryRun = options.dryRun ?? config.DRY_RUN;
+  if (dryRun) {
+    return { dry_run: true, session_id: null, session_key: options.sessionKey ?? null, reason: { kind: 'dry-run' }, duration_ms: 0, prompt_chars: prompt.length };
+  }
+  let sessionId: string | null = null;
+  if (!options.fresh) {
+    if (config.SESSION_MODE === 'persistent') sessionId = readSessionId();
+    else if (config.SESSION_MODE === 'thread' && options.sessionKey) sessionId = thread_sessions.get(options.sessionKey);
+  }
+  const usedThreadSession = Boolean(sessionId && config.SESSION_MODE === 'thread' && options.sessionKey);
+  const started = Date.now();
+  let outcome = await invoke(prompt, {
+    sessionId,
+    jobId: options.jobId ?? null,
+    workspace: options.workspace,
+    addDirs: options.addDirs,
+    memoryDir: options.memoryDir,
+    maintenance: options.maintenance,
+    timeout: options.timeout,
+  });
+  if (usedThreadSession && isMissingSession(outcome)) {
+    thread_sessions.forget(options.sessionKey!);
+    sessionId = null;
+    outcome = await invoke(prompt, {
+      sessionId: null,
+      jobId: options.jobId ?? null,
+      workspace: options.workspace,
+      addDirs: options.addDirs,
+      memoryDir: options.memoryDir,
+      maintenance: options.maintenance,
+      timeout: options.timeout,
+    });
+  }
+  const durationMs = Date.now() - started;
+  if (outcome.sessionSeen && config.SESSION_MODE === 'persistent' && !sessionId && !options.fresh) writeSessionId(outcome.sessionSeen);
+  if (outcome.timedOut) {
+    writeDebugLog(options.jobId ?? null, outcome.stdout, outcome.stderr);
+    throw new AgentError('dsh timed out');
+  }
+  if (outcome.returncode !== 0 || !outcome.final) {
+    writeDebugLog(options.jobId ?? null, outcome.stdout, outcome.stderr);
+    const reason = outcome.final?.reason;
+    throw new AgentError(`dsh failed rc=${outcome.returncode} reason=${reason?.kind}`);
+  }
+  const reason = outcome.final.reason || {};
+  if (reason && typeof reason === 'object' && reason.kind && reason.kind !== 'completed') {
+    writeDebugLog(options.jobId ?? null, outcome.stdout, outcome.stderr);
+    throw new AgentError(`dsh turn ended with ${reason.kind}`);
+  }
+  if (outcome.sessionSeen && config.SESSION_MODE === 'thread' && options.sessionKey && !options.fresh) {
+    thread_sessions.remember(options.sessionKey, outcome.sessionSeen);
+  }
+  return {
+    dry_run: false,
+    session_id: outcome.sessionSeen || sessionId,
+    session_key: options.sessionKey ?? null,
+    reason,
+    text: outcome.final.text,
+    duration_ms: durationMs,
+    prompt_chars: prompt.length,
+  };
+}
