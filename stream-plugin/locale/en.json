@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Mugi stream",
+    "description": "Receive Misskey notifications in the DSH Web host and enqueue them into the mugi runtime."
+  }
+}
