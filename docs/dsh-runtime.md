@@ -179,6 +179,8 @@ Sarashina には読者、事実、むぎの今の気持ち、そのユーザー�
 
 `mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 
+返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、Sarashina と `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
+
 ## 再現手順
 
 ### 1. 前提
