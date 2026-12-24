@@ -3,11 +3,18 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from . import misskey_api
 
 DAILY_LIMIT = 10
+# Creating this file in the runtime directory lifts the daily limit without a restart.
+DAILY_LIMIT_DISABLED_FILE = Path(__file__).resolve().parent.parent / ".daily_limit_disabled"
+
+
+def daily_limit_enabled() -> bool:
+    return not DAILY_LIMIT_DISABLED_FILE.exists()
 
 
 def _load_users(name: str) -> dict[str, str | None]:
@@ -47,10 +54,11 @@ def check_note_hook(item: dict[str, Any], job_store: Any, day: str) -> None:
     if _matches(PRIVILEGED_USERS, item):
         return
     exempt = _matches(RATE_LIMIT_EXEMPT_USERS, item)
+    limit_enabled = daily_limit_enabled()
     actor_id = item.get("actor_id")
     if not isinstance(actor_id, str) or not actor_id:
         raise GateDrop("invalid-actor")
-    if not exempt and job_store.daily_count(day, actor_id) >= DAILY_LIMIT:
+    if not exempt and limit_enabled and job_store.daily_count(day, actor_id) >= DAILY_LIMIT:
         raise GateDrop("rate-limited")
     try:
         relation = misskey_api.api("users/relation", {"userId": actor_id})
@@ -64,5 +72,5 @@ def check_note_hook(item: dict[str, Any], job_store: Any, day: str) -> None:
         or relation.get("isFollowed") is not True
     ):
         raise GateDrop("not-mutual")
-    if not exempt and not job_store.take_daily_slot(day, actor_id, DAILY_LIMIT):
+    if not exempt and limit_enabled and not job_store.take_daily_slot(day, actor_id, DAILY_LIMIT):
         raise GateDrop("rate-limited")

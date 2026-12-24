@@ -162,6 +162,8 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 `runtime.env` の `MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。receiver は `X-Misskey-Hook-Secret` を検証します。`gate.env` の 2 つの値は権限ユーザーと日次上限の免除ユーザーを JSON で指定し、環境ファイルにだけ置いてリポジトリには書きません。
 
+日次上限を一時的に外すには、ランタイムのディレクトリ（`~/mugi/runtime`）に `.daily_limit_disabled` を置きます。相互フォロー確認はそのまま残り、上限の確認と回数カウントだけを止めます。ファイルを消すと元に戻ります（receiver の再起動は不要）。
+
 ## 起動
 
 ```sh
