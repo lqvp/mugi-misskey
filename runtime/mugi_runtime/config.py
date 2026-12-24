@@ -1,0 +1,77 @@
+"""Configuration and path helpers for the mugi runtime."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+JST = timezone(timedelta(hours=9))
+
+
+def _load_env_file(path: Path) -> None:
+    """Load KEY=VALUE lines without shell evaluation. Existing env wins."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+HOME = Path(os.environ.get("HOME") or Path.home())
+ENV_DIR = Path(os.environ.get("MUGI_ENV_DIR", HOME / ".config/mugi"))
+for _name in ("dsh.env", "misskey.env", "runtime.env", "gate.env"):
+    _load_env_file(ENV_DIR / _name)
+
+RUNTIME_DIR = Path(os.environ.get("MUGI_RUNTIME_DIR", HOME / "mugi/runtime"))
+MEMORY_DIR = Path(os.environ.get("MUGI_MEMORY_DIR", HOME / "mugi/mugi-memory"))
+MISSKEY_REPO_DIR = Path(os.environ.get("MUGI_MISSKEY_DIR", HOME / "mugi/mugi-misskey"))
+DSH_HOME = Path(os.environ.get("DSH_HOME", HOME / ".local/share/mugi/dsh-home"))
+DSH_PROFILE = os.environ.get("MUGI_DSH_PROFILE", "mugi")
+DSH_BIN = Path(os.environ.get("MUGI_DSH_BIN", HOME / ".local/bin/dsh"))
+STATE_DIR = Path(os.environ.get("MUGI_STATE_DIR", HOME / ".local/state/mugi"))
+CACHE_DIR = STATE_DIR / "cache"
+LOG_DIR = STATE_DIR / "logs"
+DB_PATH = STATE_DIR / "jobs.sqlite3"
+WANDER_STATE_PATH = STATE_DIR / "wander_state.json"
+NOTIFY_STATE_PATH = STATE_DIR / "notify_state.json"
+SESSION_FILE = STATE_DIR / "session_id"
+WORKER_LOCK = STATE_DIR / "worker.lock"
+
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "examplebot")
+MISSKEY_HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")
+OWNER_ID = os.environ.get("MISSKEY_OWNER_ID", "owner_id_placeholder")
+OWNER_ACCOUNT = os.environ.get("MISSKEY_OWNER_ACCOUNT", "@owner")
+
+RECEIVER_HOST = os.environ.get("MUGI_RECEIVER_HOST", "127.0.0.1")
+RECEIVER_PORT = int(os.environ.get("MUGI_RECEIVER_PORT", "8787"))
+MAX_BODY_BYTES = 1024 * 1024
+DSH_TIMEOUT_SECONDS = int(os.environ.get("MUGI_DSH_TIMEOUT", "600"))
+DRY_RUN = os.environ.get("MUGI_DRY_RUN", "").lower() in {"1", "true", "yes"}
+SESSION_MODE = os.environ.get("MUGI_SESSION_MODE", "fresh").lower()
+
+
+def ensure_state_dirs() -> None:
+    for path in (STATE_DIR, CACHE_DIR, LOG_DIR):
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass
+
+
+def jst_now() -> datetime:
+    return datetime.now(JST)
+
+
+def jst_iso() -> str:
+    return jst_now().isoformat(timespec="seconds")

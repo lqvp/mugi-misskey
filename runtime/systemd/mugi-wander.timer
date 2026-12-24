@@ -1,0 +1,10 @@
+[Unit]
+Description=Run mugi wander preflight every hour
+
+[Timer]
+OnCalendar=*-*-* *:00:00
+Persistent=true
+Unit=mugi-wander.service
+
+[Install]
+WantedBy=timers.target
