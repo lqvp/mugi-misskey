@@ -28,6 +28,8 @@ jobs:
         working-directory: runtime
         env:
           PYTHONPATH: .
+      - run: node --test test/*.test.js
+        working-directory: plugin
 
   secrets:
     runs-on: ubuntu-latest

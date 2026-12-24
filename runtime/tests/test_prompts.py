@@ -34,7 +34,7 @@ class PromptTests(unittest.TestCase):
             "2026-12-24T12:00:00+09:00",
         )
         self.assertIn("Before posting any reply", prompt)
-        self.assertIn("notes/children", prompt)
+        self.assertIn("mugi_thread", prompt)
         self.assertIn("one reply per thread", prompt)
         self.assertIn("already handled", prompt)
         self.assertIn("subagent", prompt)
@@ -57,10 +57,10 @@ class PromptTests(unittest.TestCase):
             "2026-12-24T12:00:00+09:00",
         )
         self.assertIn("content-appropriate reaction", prompt)
-        self.assertIn("mk.py react", prompt)
+        self.assertIn("mugi_react", prompt)
         self.assertIn("Do not leave 👀", prompt)
         self.assertIn("custom emoji", prompt)
-        self.assertIn("mk.py emoji", prompt)
+        self.assertIn("mugi_emoji", prompt)
         self.assertIn("choose another", prompt)
 
     def test_webhook_prompt_uses_strongest_sarashina_for_final_reply(self):
@@ -85,6 +85,29 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("max_reactions", prompt)
         self.assertIn("Never browse local, hybrid, or global", prompt)
+        self.assertIn("mugi_tl", prompt)
+        self.assertIn("mugi_check_replies", prompt)
+
+    def test_prompts_use_mugi_tools_instead_of_mk_py(self):
+        for kind in ("webhook", "notify", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-24T12:00:00+09:00",
+            )
+            self.assertNotIn("python3 files/misskey-harness/mk.py", prompt)
+            self.assertIn("mugi_notifs", prompt)
+            self.assertIn("mugi_api", prompt)
+
+    def test_webhook_prompt_scopes_reply_to_thread_tools(self):
+        prompt = prompts.build(
+            "webhook",
+            {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("mugi_thread for the triggering note", prompt)
+        self.assertIn("mugi_note", prompt)
+        self.assertIn("following/create", prompt)
 
     def test_unknown_kind_raises(self):
         with self.assertRaises(ValueError):

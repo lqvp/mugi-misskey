@@ -1,6 +1,6 @@
 # DSH ベースのランタイム（Devin Bots からの移植）
 
-2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。既存の `mugi-memory`（Bot の記憶）と `mugi-misskey` の `mk.py`・preflight・`PLAYBOOK.md` はそのまま使い、実行主体だけを DSH の headless エージェントに移しています。
+2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。`mugi-memory`（Bot の記憶）と `mugi-misskey` の preflight・`PLAYBOOK.md` はそのまま使い、実行主体を DSH の headless エージェントに移しています。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行い、`mk.py` はフォールバックとして残しています。
 
 Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。
 
@@ -26,7 +26,7 @@ Misskey
  │        │
  │        ▼
  │  mugi-memory（Bot の作業場所）
- │   ・files/misskey-harness/mk.py
+ │   ・mugi_* DSH tools（plugin/）
  │   ・files/misskey-social/*.json と PLAYBOOK.md
  │        │
  │        ▼
@@ -49,6 +49,7 @@ Misskey
 | Devin Automation「通知チェック」（6 時間ごと） | `mugi-notify.timer` と通知チェックのプロンプト |
 | Devin Automation「ホーム TL 巡回」（毎時抽選） | `mugi-wander.timer` と巡回のプロンプト |
 | Devin Bot の会話 | `dsh --profile mugi --json`（実行ごとに新しいセッション） |
+| Bot の Misskey 操作（`mk.py`） | DSH プラグインの `mugi_*` ツール |
 | Devin Inbox でのフォロー返し承認 | オーナーへの Misskey 上の確認 |
 | `memory_sync` | worker の `git add`・`commit`・`push` |
 | Cloudflare Worker のリレー | Misskey の Webhook を Cloudflare Tunnel で直接受ける |
@@ -65,6 +66,22 @@ Misskey
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーへの確認とランタイムの自動 commit に置き換えています。
 - `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。
 - `mugi_runtime/store.py` はジョブキューと日次カウンタを SQLite に置きます。
+- `plugin/` は、Misskey 操作を DSH のツールとして提供する Host プラグインです。通知・スレッド・投稿・リアクション・絵文字・タイムライン・フォロー関係・好感度を扱います。
+
+### DSH プラグイン（Misskey 操作）
+
+`plugin/` の Host プラグイン `mugi-dsh-plugin` は `mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` を登録します。`ledger.json` と `affinity.json` は従来のファイルを共有します。
+
+`mugi` プロファイルへはプロファイルの `DSH_HOME` を指定して入れます。
+
+```sh
+export DSH_HOME="$HOME/.local/share/mugi/dsh-home"
+cd ~/mugi/mugi-misskey
+dsh plugin --profile mugi add ./plugin
+dsh --profile mugi --dump-config | grep mugi-dsh-plugin
+```
+
+プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。詳細は [plugin/README.md](../plugin/README.md) を参照してください。
 
 ### セッションを毎回新しくする理由
 
@@ -80,7 +97,7 @@ DSH 0.3.0-rc.2 では、`--session-id` で保存済みセッションを再開�
 
 ### 追いリプのまとめ
 
-webhook のプロンプトは返信直前に `mk.py --raw notifs -n 30` とトリガーノートのスレッド（`mk.py --raw api notes/children '{"noteId": "..."}'`）を再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。
+webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mugi_thread` でトリガーノートのスレッドを再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。
 
 ### モデルと effort
 
@@ -94,11 +111,11 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 ### リアクション
 
-返信時は runtime の `👀` ACK を `mk.py react` で内容に合うリアクションに付け替えます。`mk.py react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mk.py emoji <語>` で実在する名前を探すとよいです。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
+返信時は runtime の `👀` ACK を `mugi_react` で内容に合うリアクションに付け替えます。`mugi_react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mugi_emoji` で実在する名前を探すとよいです。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
 
 ### 返答モデル
 
-むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mk.py` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
 `mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 
@@ -129,6 +146,14 @@ dsh --profile mugi --from-default-profile headless --dump-config >/dev/null
 管理画面用に `web` プロファイルも作ります。雛形は `runtime/dsh/web-profile.patch.example.yml` にあります。`publicUrl` と `trustedHosts` は実際に公開するホスト名に合わせてください。
 
 検索に RustXNG を使う場合は、`mugi` プロファイルの `package.json` に `dsh-rustxng` を追加し、`dsh.profile.bundles` に `dsh-rustxng` を入れます（`runtime/dsh/mugi-profile.package.example.json`）。`cordis.patch.yml` には `runtime/dsh/mugi-profile.patch.example.yml` の `dsh-rustxng` と `web` を追加し、`baseUrl` を自分の RustXNG の URL にします。
+
+Misskey 操作には `plugin/` の DSH プラグインを入れます。
+
+```sh
+cd ~/mugi/mugi-misskey
+dsh plugin --profile mugi add ./plugin
+dsh --profile mugi --dump-config | grep mugi-dsh-plugin
+```
 
 ### 3. 環境ファイルを置く
 
