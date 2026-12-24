@@ -50,8 +50,8 @@ COMMON = (
     "final Japanese reply text yourself. If the Sarashina subagent fails, do not "
     "silently fall back to your own wording; report the failure or retry as appropriate. "
     "The runtime will commit and push memory after your run; do not run git in "
-    "mugi-memory. For the public mugi-misskey repository, use a branch and PR; never push "
-    "to main."
+    "mugi-memory. For the public mugi-misskey repository, create a branch and PR; "
+    "merge only when the owner explicitly asks; never push to main."
 )
 
 WEBHOOK = """Misskey webhook for {bot} on {instance}.
