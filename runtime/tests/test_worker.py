@@ -42,6 +42,76 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker._session_key({"kind": "notify", "payload": {"slot": "x"}}))
         self.assertIsNone(worker._session_key({"kind": "wander", "payload": {"items": [{}]}}))
 
+    def test_specified_webhook_skips_llm_and_ack(self):
+        store = FakeJobStore()
+        job = {
+            "id": 20,
+            "kind": "webhook",
+            "payload": {
+                "items": [
+                    {
+                        "id": "note:n1",
+                        "type": "mention",
+                        "visibility": "specified",
+                        "note_id": "n1",
+                        "actor_id": "u1",
+                    }
+                ]
+            },
+        }
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(worker.specified, "handle_item", return_value=True) as handle, \
+                mock.patch.object(worker.dsh_runner, "run_agent") as run_agent, \
+                mock.patch.object(worker.misskey_api, "api") as api:
+            worker.process_job(job, store)
+        handle.assert_called_once()
+        run_agent.assert_not_called()
+        api.assert_not_called()
+        self.assertEqual(store.done, [20])
+        self.assertEqual(store.synced, [(20, "skipped", None)])
+
+    def test_specified_notify_batch_keeps_non_specified_items(self):
+        store = FakeJobStore()
+        job = {
+            "id": 21,
+            "kind": "notify",
+            "payload": {
+                "items": [
+                    {
+                        "id": "note:n1",
+                        "type": "mention",
+                        "visibility": "specified",
+                        "note_id": "n1",
+                        "actor_id": "u1",
+                    },
+                    {
+                        "id": "note:n2",
+                        "type": "mention",
+                        "visibility": "public",
+                        "note_id": "n2",
+                        "actor_id": "u2",
+                        "thread_root_id": "n2",
+                    },
+                ]
+            },
+        }
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(worker.specified, "handle_item", return_value=True) as handle, \
+                mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                mock.patch.object(
+                    worker.dsh_runner,
+                    "run_agent",
+                    return_value={"session_id": "s1", "final": "ok"},
+                ) as run_agent, \
+                mock.patch.object(worker.sync, "sync_memory", return_value=False), \
+                mock.patch.object(worker.sync, "write_sync_state"):
+            worker.process_job(job, store)
+        handle.assert_called_once()
+        run_agent.assert_called_once()
+        self.assertEqual(store.done, [21])
+        self.assertEqual(len(job["payload"]["items"]), 1)
+        self.assertEqual(job["payload"]["items"][0]["note_id"], "n2")
+
     def test_notify_failure_is_recorded_for_retry(self):
         store = FakeJobStore()
         job = {

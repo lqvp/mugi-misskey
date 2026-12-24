@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mugi_runtime import config, events, gate, preflight, store
+from mugi_runtime import config, events, gate, misskey_api, preflight, specified, store
 
 
 def mention_payload(note_id="note1", server="https://misskey.example.com"):
@@ -46,11 +46,18 @@ class EventTests(unittest.TestCase):
                 }
             ],
         }
+        self.api_calls = []
+
+        def fake_api(endpoint, params, timeout=5):
+            self.api_calls.append((endpoint, params))
+            return {}
+
         self.patches = [
             mock.patch.object(config, "MISSKEY_HOST", "https://misskey.example.com"),
             mock.patch.object(config, "DB_PATH", root / "jobs.sqlite3"),
             mock.patch.object(preflight, "run_webhook", return_value=self.preflight_result),
             mock.patch.object(gate, "check_note_hook", return_value=None),
+            mock.patch.object(misskey_api, "api", side_effect=fake_api),
         ]
         for patch in self.patches:
             patch.start()
@@ -94,6 +101,22 @@ class EventTests(unittest.TestCase):
         self.assertFalse(result["run"])
         self.assertEqual(result["reason"], "not-mutual")
         self.assertEqual(self.store.counts()["queued"], 0)
+
+    def test_specified_mention_sends_fixed_reply_without_enqueueing(self):
+        self.preflight_result["items"][0]["visibility"] = "specified"
+        result = events.accept_event(self.store, mention_payload())
+        self.assertTrue(result["accepted"])
+        self.assertFalse(result["run"])
+        self.assertEqual(result["reason"], "specified-blocked")
+        self.assertEqual(self.store.counts()["queued"], 0)
+        self.assertEqual(len(self.api_calls), 1)
+        endpoint, params = self.api_calls[0]
+        self.assertEqual(endpoint, "notes/create")
+        self.assertEqual(params["text"], specified.SPECIFIED_TEXT)
+        self.assertEqual(params["visibility"], "specified")
+        self.assertEqual(params["visibleUserIds"], ["owner-id"])
+        events.accept_event(self.store, mention_payload())
+        self.assertEqual(len(self.api_calls), 1)
 
     def test_preflight_error_is_reported(self):
         with mock.patch.object(

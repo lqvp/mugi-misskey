@@ -1,0 +1,71 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from mugi_runtime import misskey_api, specified
+from mugi_runtime.store import JobStore
+
+
+def item(visibility="specified", note_type="mention"):
+    return {
+        "id": "note:note1",
+        "type": note_type,
+        "visibility": visibility,
+        "note_id": "note1",
+        "actor_id": "actor1",
+    }
+
+
+class SpecifiedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = JobStore(Path(self.tmp.name) / "jobs.sqlite3")
+        self.calls = []
+
+        def fake_api(endpoint, params, timeout=5):
+            self.calls.append((endpoint, params))
+            return {}
+
+        self.api = mock.patch.object(misskey_api, "api", side_effect=fake_api)
+        self.api.start()
+
+    def tearDown(self):
+        self.api.stop()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_non_specified_is_ignored(self):
+        self.assertFalse(specified.handle_item(self.store, item(visibility="public")))
+        self.assertEqual(self.calls, [])
+
+    def test_fixed_reply_is_specified_and_deduplicated(self):
+        self.assertTrue(specified.handle_item(self.store, item()))
+        self.assertEqual(len(self.calls), 1)
+        endpoint, params = self.calls[0]
+        self.assertEqual(endpoint, "notes/create")
+        self.assertEqual(params["text"], specified.SPECIFIED_TEXT)
+        self.assertEqual(params["visibility"], "specified")
+        self.assertEqual(params["visibleUserIds"], ["actor1"])
+        self.assertEqual(params["replyId"], "note1")
+        self.assertTrue(specified.handle_item(self.store, item()))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_reaction_is_blocked_without_a_reply(self):
+        self.assertTrue(specified.handle_item(self.store, item(note_type="reaction")))
+        self.assertEqual(self.calls, [])
+
+    def test_failure_releases_the_dedupe_claim(self):
+        with mock.patch.object(
+            misskey_api,
+            "api",
+            side_effect=misskey_api.MisskeyApiError("failed"),
+        ):
+            with self.assertRaises(specified.SpecifiedReplyError):
+                specified.handle_item(self.store, item())
+        self.assertTrue(specified.handle_item(self.store, item()))
+        self.assertEqual(len(self.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
