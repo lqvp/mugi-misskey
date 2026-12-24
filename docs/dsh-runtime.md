@@ -46,8 +46,8 @@ Misskey
 | Devin 時代 | DSH ベース |
 | --- | --- |
 | Devin Automation「Webhook で反応」 | `mugi-receiver` と `mugi-worker` |
-| Devin Automation「通知チェック」（6 時間ごと） | `mugi-notify.timer` と通知チェックのプロンプト |
-| Devin Automation「ホーム TL 巡回」（毎時抽選） | `mugi-wander.timer` と巡回のプロンプト |
+| Devin Automation「通知チェック」（6 時間ごと） | `mugi-notify.timer` または `scheduler-plugin` と通知チェックのプロンプト |
+| Devin Automation「ホーム TL 巡回」（毎時抽選） | `mugi-wander.timer` または `scheduler-plugin` と巡回のプロンプト |
 | Devin Bot の会話 | 返信ツリーごとに DSH セッションを再開（`MUGI_SESSION_MODE=thread`） |
 | Bot の Misskey 操作（`mk.py`） | DSH プラグインの `mugi_*` ツール |
 | Devin Inbox でのフォロー返し承認 | オーナーへの Misskey 上の確認 |
@@ -64,6 +64,7 @@ Misskey
 - `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。
 - `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
 - `mugi_runtime/notify_scan.py` は、`i/notifications` を `sinceId` / `untilId` で読み、スレッドごとの `notify-thread` ジョブと非スレッドの `notify` ジョブに分けます。保留バッチと `notify_retry.json` も管理します。
+- `scheduler-plugin/` は `web` プロファイルの常駐ホストで、毎時 :17 に `mugi_runtime.cli notify`、毎時 :00 に `mugi_runtime.cli wander` を実行します。systemd タイマーの代替です。
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーへの確認とランタイムの自動 commit に置き換えています。
 - `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。`thread` モードでは `--session-id` でセッションを再開します。
 - `mugi_runtime/preflight.py` は `notes/show` の `replyId` を根までたどり、Webhook の項目に `thread_root_id` を付けます。
@@ -210,10 +211,15 @@ python3 -m unittest discover -s tests
 `systemd/` のユニットを `~/.config/systemd/user/` にコピーし、次のサービスとタイマーを有効にします。
 
 ```sh
+cd ~/mugi/mugi-misskey
+DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ./scheduler-plugin
+cd ~/mugi/runtime
 systemctl --user daemon-reload
 systemctl --user enable --now mugi-receiver.service mugi-worker.service mugi-dsh-web.service
-systemctl --user enable --now mugi-notify.timer mugi-wander.timer
+systemctl --user disable --now mugi-notify.timer mugi-wander.timer
 ```
+
+通知・巡回のスケジュールは `web` プロファイルの `mugi-scheduler-plugin` が実行します。`mugi-notify.timer` と `mugi-wander.timer` はフォールバックとして残し、通常は無効にします。既存の環境でプラグインを追加したときの再読み込みは `systemctl --user restart mugi-dsh-web.service` です。
 
 ### 5. Webhook を公開する
 

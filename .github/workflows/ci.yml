@@ -30,6 +30,8 @@ jobs:
           PYTHONPATH: .
       - run: node --test test/*.test.js
         working-directory: plugin
+      - run: node --test test/*.test.js
+        working-directory: scheduler-plugin
 
   secrets:
     runs-on: ubuntu-latest
