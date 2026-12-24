@@ -169,3 +169,24 @@ test('worker dry-run marks a job done without DSH', async () => {
   assert.equal(db.counts().done, 1);
   db.close();
 });
+
+test('worker blocks specified items without DSH', async () => {
+  calls.length = 0;
+  const db = new store.JobStore(path.join(root, 'worker-specified.sqlite3'));
+  db.enqueue('notify', 'spec1', {
+    items: [{
+      id: 'note:n3',
+      type: 'mention',
+      visibility: 'specified',
+      note_id: 'n3',
+      actor_id: 'actor2',
+      actor_host: null,
+    }],
+  });
+  const job = db.claimNext()!;
+  await worker.processJob(job, db, false);
+  assert.equal(db.counts().done, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(db.listJobs()[0].sync_status, 'skipped');
+  db.close();
+});
