@@ -40,3 +40,9 @@ Environment variables:
 
 The DSH profile can also pass `runtimeDir`, `python`, or `intervalMs` as
 plugin config. The default interval is 30 seconds.
+
+## Logs
+
+The plugin writes `mugi-scheduler: plugin loaded` and one line for each
+finished or failed CLI run to the DSH Web service log. The same messages go
+through the DSH logger.
