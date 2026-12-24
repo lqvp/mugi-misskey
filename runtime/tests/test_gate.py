@@ -15,6 +15,9 @@ class GateTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(gate, "PRIVILEGED_USERS", {"owner-id": None}),
             mock.patch.object(gate, "RATE_LIMIT_EXEMPT_USERS", {"exempt-id": "exempt.example"}),
+            mock.patch.object(
+                gate, "DAILY_LIMIT_DISABLED_FILE", Path(self.tmp.name) / "disabled"
+            ),
         ]
         for patch in self.patches:
             patch.start()
@@ -79,6 +82,28 @@ class GateTests(unittest.TestCase):
             gate.check_note_hook(item, self.store, self.day)
         self.assertEqual(api.call_args.args[0], "users/relation")
         self.assertEqual(self.store.daily_count(self.day, "exempt-id"), gate.DAILY_LIMIT)
+
+    def test_daily_limit_disabled_file_lifts_limit(self):
+        item = {"actor_id": "u1", "actor_host": None}
+        for _ in range(gate.DAILY_LIMIT):
+            self.assertTrue(self.store.take_daily_slot(self.day, "u1", gate.DAILY_LIMIT))
+        gate.DAILY_LIMIT_DISABLED_FILE.write_text("")
+        with mock.patch.object(
+            misskey_api, "api", return_value={"isFollowing": True, "isFollowed": True}
+        ) as api:
+            gate.check_note_hook(item, self.store, self.day)
+        self.assertEqual(api.call_args.args[0], "users/relation")
+        self.assertEqual(self.store.daily_count(self.day, "u1"), gate.DAILY_LIMIT)
+
+    def test_daily_limit_disabled_file_still_checks_mutual(self):
+        item = {"actor_id": "u1", "actor_host": None}
+        gate.DAILY_LIMIT_DISABLED_FILE.write_text("")
+        with mock.patch.object(
+            misskey_api, "api", return_value={"isFollowing": True, "isFollowed": False}
+        ):
+            with self.assertRaises(gate.GateDrop) as ctx:
+                gate.check_note_hook(item, self.store, self.day)
+        self.assertEqual(str(ctx.exception), "not-mutual")
 
 
 if __name__ == "__main__":
