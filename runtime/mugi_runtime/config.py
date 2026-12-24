@@ -49,9 +49,18 @@ WANDER_STATE_PATH = STATE_DIR / "wander_state.json"
 NOTIFY_STATE_PATH = STATE_DIR / "notify_state.json"
 NOTIFY_SCAN_PATH = STATE_DIR / "notify_scan.json"
 NOTIFY_RETRY_PATH = STATE_DIR / "notify_retry.json"
+NOTIFY_DEAD_LETTER_PATH = STATE_DIR / "notify_dead_letter.json"
+SYNC_STATE_PATH = STATE_DIR / "sync_state.json"
 SESSION_FILE = STATE_DIR / "session_id"
 THREAD_SESSIONS_FILE = STATE_DIR / "thread_sessions.json"
 WORKER_LOCK = STATE_DIR / "worker.lock"
+WANDER_CIRCUIT_FAILURES = int(os.environ.get("MUGI_WANDER_CIRCUIT_FAILURES", "5"))
+WANDER_CIRCUIT_WINDOW_SECONDS = int(
+    os.environ.get("MUGI_WANDER_CIRCUIT_WINDOW_SECONDS", "3600")
+)
+WANDER_DAILY_JOB_LIMIT = int(os.environ.get("MUGI_WANDER_DAILY_JOB_LIMIT", "200"))
+SYNC_RETRY_SECONDS = int(os.environ.get("MUGI_SYNC_RETRY_SECONDS", "60"))
+WANDER_RECENT_LIMIT = int(os.environ.get("MUGI_WANDER_RECENT_LIMIT", "200"))
 
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "examplebot")
 MISSKEY_HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")

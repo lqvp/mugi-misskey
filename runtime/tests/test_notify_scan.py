@@ -48,6 +48,7 @@ class NotifyScanTests(unittest.TestCase):
             mock.patch.object(config, "DB_PATH", self.root / "jobs.sqlite3"),
             mock.patch.object(config, "NOTIFY_SCAN_PATH", self.root / "notify_scan.json"),
             mock.patch.object(config, "NOTIFY_RETRY_PATH", self.root / "notify_retry.json"),
+            mock.patch.object(config, "NOTIFY_DEAD_LETTER_PATH", self.root / "notify_dead_letter.json"),
             mock.patch.object(config, "MEMORY_DIR", self.memory),
             mock.patch.object(config, "BOT_USERNAME", "examplebot"),
         ]
@@ -214,10 +215,16 @@ class NotifyScanTests(unittest.TestCase):
                 self.store.mark_done(entry["job_id"])
         with mock.patch.object(notify_scan.misskey_api, "api", return_value=[]):
             result = notify_scan.dispatch_notify(self.store, slot="slot2", now=None)
-        self.assertEqual(result, "retried")
+        self.assertEqual(result, "no-notifications")
         state = notify_scan.load_state()
         self.assertEqual(state["since"], "n2")
         self.assertIsNone(state["pending"])
+        retries = notify_scan.load_retries()
+        self.assertEqual(len(retries), 1)
+        self.assertEqual(retries[0]["attempts"], 1)
+        due = retries[0]["next_retry_at"] + 1
+        with mock.patch.object(notify_scan.time, "time", return_value=due):
+            self.assertEqual(notify_scan.enqueue_retries(self.store), 1)
         self.assertEqual(notify_scan.load_retries(), [])
         retry_jobs = [
             job
@@ -266,6 +273,38 @@ class NotifyScanTests(unittest.TestCase):
         retries = notify_scan.load_retries()
         self.assertEqual(len(retries), 1)
         self.assertEqual(retries[0]["error"], "second")
+
+    def test_retry_backoff_attempts_and_dead_letter(self):
+        payload = {"items": [{"notification_id": "n1"}]}
+        with mock.patch.object(notify_scan.time, "time", return_value=1000):
+            notify_scan.record_retry("notify", payload, "first")
+        retries = notify_scan.load_retries()
+        self.assertEqual(len(retries), 1)
+        self.assertEqual(retries[0]["attempts"], 1)
+        self.assertGreater(retries[0]["next_retry_at"], 1000)
+
+        with mock.patch.object(notify_scan.time, "time", return_value=1000):
+            self.assertEqual(notify_scan.enqueue_retries(self.store), 0)
+        with mock.patch.object(notify_scan.time, "time", return_value=2000):
+            self.assertEqual(notify_scan.enqueue_retries(self.store), 1)
+        job = self.store.claim_next()
+        self.assertIsNotNone(job)
+        self.assertEqual(job["payload"]["retry_attempt"], 1)
+
+        with mock.patch.object(notify_scan.time, "time", return_value=2000):
+            notify_scan.record_retry(job["kind"], job["payload"], "second")
+        self.assertEqual(notify_scan.load_retries()[0]["attempts"], 2)
+
+        with mock.patch.object(notify_scan.time, "time", return_value=3000):
+            notify_scan.record_retry(
+                "notify",
+                {"items": [{"notification_id": "n1"}], "retry_attempt": 3},
+                "fourth",
+            )
+        self.assertEqual(notify_scan.load_retries(), [])
+        dead = notify_scan.load_dead_letters()
+        self.assertEqual(len(dead), 1)
+        self.assertEqual(dead[0]["attempts"], 4)
 
 
 if __name__ == "__main__":

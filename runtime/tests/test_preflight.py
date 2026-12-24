@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -38,12 +40,24 @@ class PreflightTests(unittest.TestCase):
     def test_mention_from_user_runs(self):
         payload = {
             "type": "mention",
-            "body": {"note": {"id": "note1", "text": "hi", "user": note_actor()}},
+            "body": {
+                "note": {
+                    "id": "note1",
+                    "text": "hi",
+                    "user": note_actor(),
+                    "visibility": "followers",
+                    "cw": "long",
+                    "isSensitive": True,
+                }
+            },
         }
         out = preflight.run_webhook(payload)
         self.assertTrue(out["run"])
         self.assertEqual(out["items"][0]["id"], "note:note1")
         self.assertEqual(out["items"][0]["type"], "mention")
+        self.assertEqual(out["items"][0]["visibility"], "followers")
+        self.assertEqual(out["items"][0]["cw"], "long")
+        self.assertTrue(out["items"][0]["is_sensitive"])
 
     def test_reply_tree_root_is_resolved(self):
         self.notes = {
@@ -51,62 +65,25 @@ class PreflightTests(unittest.TestCase):
             "note2": {"id": "note2", "replyId": "note3"},
             "note3": {"id": "note3"},
         }
-        payload = {
-            "type": "reply",
-            "body": {
-                "note": {
-                    "id": "note1",
-                    "replyId": "note2",
-                    "text": "hi",
-                    "user": note_actor(),
-                }
-            },
-        }
-        out = preflight.run_webhook(payload)
-        self.assertTrue(out["run"])
-        self.assertEqual(out["items"][0]["thread_root_id"], "note3")
+        self.assertEqual(preflight.resolve_thread_root("note1"), "note3")
 
     def test_top_level_note_is_its_own_thread_root(self):
-        payload = {
-            "type": "mention",
-            "body": {"note": {"id": "note1", "text": "hi", "user": note_actor()}},
-        }
-        out = preflight.run_webhook(payload)
-        self.assertEqual(out["items"][0]["thread_root_id"], "note1")
+        self.assertEqual(preflight.resolve_thread_root("note1"), "note1")
 
     def test_thread_root_lookup_failure_falls_back_to_the_note(self):
-        payload = {
-            "type": "mention",
-            "body": {"note": {"id": "note1", "text": "hi", "user": note_actor()}},
-        }
         with mock.patch.object(
             misskey_api,
             "api",
             side_effect=misskey_api.MisskeyApiError("notes/show failed"),
         ):
-            out = preflight.run_webhook(payload)
-        self.assertTrue(out["run"])
-        self.assertEqual(out["items"][0]["thread_root_id"], "note1")
+            self.assertEqual(preflight.resolve_thread_root("note1"), "note1")
 
     def test_thread_root_cycle_is_bounded(self):
         self.notes = {
             "note1": {"id": "note1", "replyId": "note2"},
             "note2": {"id": "note2", "replyId": "note1"},
         }
-        payload = {
-            "type": "reply",
-            "body": {
-                "note": {
-                    "id": "note1",
-                    "replyId": "note2",
-                    "text": "hi",
-                    "user": note_actor(),
-                }
-            },
-        }
-        out = preflight.run_webhook(payload)
-        self.assertTrue(out["run"])
-        self.assertIn(out["items"][0]["thread_root_id"], {"note1", "note2"})
+        self.assertIn(preflight.resolve_thread_root("note1"), {"note1", "note2"})
 
     def test_mention_from_bot_is_rejected(self):
         payload = {
@@ -145,6 +122,22 @@ class PreflightTests(unittest.TestCase):
         out = preflight.run_webhook({"type": "mention", "body": "not-a-dict"})
         self.assertFalse(out["run"])
         self.assertIn("preflight error", out["reason"])
+
+    def test_wander_preflight_returns_run_true_and_mode_suggestions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "wander_state.json"
+            with mock.patch.object(config, "WANDER_STATE_PATH", state_path), \
+                    mock.patch.dict(os.environ, {"WANDER_P_RUN": "1.0"}):
+                out = preflight.run_wander(run_id="test-wander")
+        self.assertIs(out["run"], True)
+        self.assertEqual(out["run_id"], "test-wander")
+        self.assertEqual(len(out["items"]), 1)
+        item = out["items"][0]
+        self.assertIn(item["suggested_mode"], {"social", "explore", "create", "diary"})
+        self.assertIn("curiosity_path", item)
+        self.assertIn("diary_path", item)
+        self.assertIn("sandbox_dir", item)
+        self.assertIn("soft_budget", item)
 
 
 if __name__ == "__main__":

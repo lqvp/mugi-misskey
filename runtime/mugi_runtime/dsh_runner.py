@@ -12,6 +12,8 @@ from typing import Any
 from . import config, thread_sessions
 
 LOG = logging.getLogger("mugi_runtime.dsh_runner")
+LOG_RETENTION_COUNT = 100
+LOG_RETENTION_DAYS = 14
 
 
 class AgentError(RuntimeError):
@@ -44,8 +46,27 @@ def _write_debug_log(job_id: int | None, stdout: str, stderr: str) -> None:
             encoding="utf-8",
         )
         path.chmod(0o600)
+        _rotate_debug_logs()
     except OSError as exc:
         LOG.warning("could not write dsh debug log: %s", exc)
+
+
+def _rotate_debug_logs() -> None:
+    try:
+        logs = sorted(
+            config.LOG_DIR.glob("dsh-*.log"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    cutoff = time.time() - LOG_RETENTION_DAYS * 86400
+    for index, path in enumerate(logs):
+        try:
+            if index >= LOG_RETENTION_COUNT or path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
 
 
 def _parse_events(stdout: str) -> tuple[str | None, dict[str, Any] | None, str | None]:
@@ -107,24 +128,33 @@ def _invoke(prompt: str, *, session_id: str | None, job_id: int | None) -> dict[
     cmd.append("--json")
     if session_id:
         cmd.extend(["--session-id", session_id])
-    cmd.append(prompt)
+    cmd.append("-")
 
     proc = subprocess.Popen(
         cmd,
         cwd=str(config.MEMORY_DIR),
         env=env,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     )
     try:
-        stdout, stderr = proc.communicate(timeout=config.DSH_TIMEOUT_SECONDS)
+        stdout, stderr = proc.communicate(
+            input=prompt,
+            timeout=config.DSH_TIMEOUT_SECONDS,
+        )
         timed_out = False
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
+            pass
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
             pass
         stdout, stderr = proc.communicate()
         timed_out = True
@@ -156,6 +186,8 @@ def run_agent(
             "session_id": None,
             "session_key": session_key,
             "reason": {"kind": "dry-run"},
+            "duration_ms": 0,
+            "prompt_chars": len(prompt),
         }
 
     session_id: str | None = None
@@ -167,12 +199,20 @@ def run_agent(
     used_thread_session = bool(
         session_id and config.SESSION_MODE == "thread" and session_key
     )
+    started = time.monotonic()
     outcome = _invoke(prompt, session_id=session_id, job_id=job_id)
     if used_thread_session and _is_missing_session(outcome):
         LOG.warning("thread session missing for %s; starting a fresh session", session_key)
         thread_sessions.forget(session_key)
         session_id = None
         outcome = _invoke(prompt, session_id=None, job_id=job_id)
+    duration_ms = int((time.monotonic() - started) * 1000)
+    LOG.info(
+        "dsh job=%s duration_ms=%s prompt_chars=%s",
+        job_id,
+        duration_ms,
+        len(prompt),
+    )
 
     session_seen = outcome["session_seen"]
     final = outcome["final"]
@@ -204,4 +244,6 @@ def run_agent(
         "session_key": session_key,
         "reason": reason,
         "text": final.get("text"),
+        "duration_ms": duration_ms,
+        "prompt_chars": len(prompt),
     }

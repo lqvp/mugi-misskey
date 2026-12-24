@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -6,6 +7,8 @@ from unittest import mock
 
 from mugi_runtime import config, preflight, scheduler
 from mugi_runtime.store import JobStore
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class SchedulerTests(unittest.TestCase):
@@ -54,6 +57,17 @@ class SchedulerTests(unittest.TestCase):
         with mock.patch.object(
             preflight, "run_wander", return_value={"run": True, "items": [{"timeline": "home"}]}
         ):
+            self.assertEqual(scheduler.enqueue_wander(now), "queued")
+        store = JobStore(config.DB_PATH)
+        try:
+            self.assertEqual(store.counts()["queued"], 1)
+        finally:
+            store.close()
+
+    def test_wander_enqueues_with_the_real_preflight(self):
+        now = datetime(2026, 12, 24, 12, 0, tzinfo=config.JST)
+        with mock.patch.object(config, "RUNTIME_DIR", ROOT), \
+                mock.patch.dict(os.environ, {"WANDER_P_RUN": "1.0"}):
             self.assertEqual(scheduler.enqueue_wander(now), "queued")
         store = JobStore(config.DB_PATH)
         try:
