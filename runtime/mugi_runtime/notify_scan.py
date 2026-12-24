@@ -15,6 +15,7 @@ NOTE_TYPES = {"mention", "reply", "quote"}
 NOTIFY_JOB_KINDS = {"notify", "notify-thread"}
 MAX_PAGES = 10
 PAGE_LIMIT = 100
+MAX_RETRIES = 3
 
 
 class NotifyScanError(RuntimeError):
@@ -64,6 +65,17 @@ def load_retries() -> list[dict[str, Any]]:
 
 def save_retries(retries: list[dict[str, Any]]) -> None:
     _write_json_atomic(config.NOTIFY_RETRY_PATH, retries)
+
+
+def load_dead_letters() -> list[dict[str, Any]]:
+    data = _read_json(config.NOTIFY_DEAD_LETTER_PATH, [])
+    if not isinstance(data, list):
+        raise NotifyScanError("notify dead letter state is not a list")
+    return [entry for entry in data if isinstance(entry, dict)]
+
+
+def save_dead_letters(entries: list[dict[str, Any]]) -> None:
+    _write_json_atomic(config.NOTIFY_DEAD_LETTER_PATH, entries)
 
 
 def _legacy_since() -> str | None:
@@ -179,6 +191,9 @@ def notification_item(notification: dict[str, Any]) -> dict[str, Any] | None:
         "note_id": note_id,
         "text": (note.get("text") or "")[:3000] if isinstance(note.get("text"), str) else "",
         "reply_id": note.get("replyId"),
+        "visibility": note.get("visibility"),
+        "cw": note.get("cw"),
+        "is_sensitive": bool(note.get("isSensitive")),
         "reaction": notification.get("reaction") if typ == "reaction" else None,
         "notification_id": notification_id,
         "created_at": notification.get("createdAt"),
@@ -255,13 +270,37 @@ def record_retry(kind: str, payload: dict[str, Any], error: str) -> None:
         if isinstance(item, dict)
     )
     key = f"{kind}:{payload.get('session_key') or ''}:{ids}"
+    now = time.time()
+    retry_attempt = int(payload.get("retry_attempt") or 0) + 1
     entry = {
         "key": key,
         "kind": kind,
         "payload": payload,
-        "failed_at": time.time(),
+        "failed_at": now,
+        "attempts": retry_attempt,
+        "next_retry_at": now + min(3600, 60 * 2 ** max(0, retry_attempt - 1)),
         "error": str(error)[:500],
     }
+    if retry_attempt > MAX_RETRIES:
+        retries = [existing for existing in retries if existing.get("key") != key]
+        save_retries(retries)
+        dead = load_dead_letters()
+        dead_entry = {
+            "key": key,
+            "kind": kind,
+            "payload": payload,
+            "attempts": retry_attempt,
+            "dead_at": now,
+            "error": str(error)[:500],
+        }
+        for index, existing in enumerate(dead):
+            if existing.get("key") == key:
+                dead[index] = dead_entry
+                break
+        else:
+            dead.append(dead_entry)
+        save_dead_letters(dead)
+        return
     for index, existing in enumerate(retries):
         if existing.get("key") == key:
             retries[index] = entry
@@ -273,21 +312,29 @@ def record_retry(kind: str, payload: dict[str, Any], error: str) -> None:
 
 def enqueue_retries(job_store: Any) -> int:
     retries = load_retries()
-    remaining = list(retries)
+    remaining: list[dict[str, Any]] = []
     count = 0
-    while remaining:
-        entry = remaining[0]
+    now = time.time()
+    for entry in retries:
         kind = entry.get("kind")
         payload = entry.get("payload")
         if kind not in NOTIFY_JOB_KINDS or not isinstance(payload, dict):
             LOG.error("dropping invalid notify retry entry")
-            remaining.pop(0)
-            save_retries(remaining)
             continue
-        job_store.enqueue(kind, f"notify-retry:{uuid.uuid4().hex}", payload)
-        remaining.pop(0)
-        save_retries(remaining)
+        attempts = int(entry.get("attempts") or 1)
+        next_retry_at = float(entry.get("next_retry_at") or 0)
+        if next_retry_at > now:
+            remaining.append(entry)
+            continue
+        key = entry.get("key") or (
+            f"{kind}:{payload.get('session_key') or ''}:"
+            + json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        )
+        retry_payload = dict(payload)
+        retry_payload["retry_attempt"] = attempts
+        job_store.enqueue(kind, f"notify-retry:{key}:{attempts}", retry_payload)
         count += 1
+    save_retries(remaining)
     return count
 
 

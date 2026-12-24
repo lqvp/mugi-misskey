@@ -2,7 +2,6 @@
 import json
 import os
 
-BOT_USERNAME = os.environ.get("BOT_USERNAME", "examplebot")
 ALLOWED = {"mention", "reply", "quote", "followed", "reaction"}
 NOTE_TYPES = {"mention", "reply", "quote"}
 
@@ -16,7 +15,8 @@ def is_quote(note):
             bool(note.get("fileIds")))
 
 
-def decide(ev):
+def decide(ev, bot_username=None):
+    bot = bot_username or os.environ.get("BOT_USERNAME", "examplebot")
     payload = ev.get("payload") or {}
     nested = payload.get("body")
     mk = nested if isinstance(nested, dict) and "type" in nested else payload
@@ -31,7 +31,7 @@ def decide(ev):
         actor = inner.get("user") or (inner.get("reaction") or {}).get("user") or {}
     if actor.get("isBot") is True:
         return {"run": False, "reason": "actor is bot-flagged"}
-    if actor.get("username") == BOT_USERNAME and not actor.get("host"):
+    if actor.get("username") == bot and not actor.get("host"):
         return {"run": False, "reason": "actor is the bot itself"}
     note_id = note.get("id")
     event_id = mk.get("eventId")
@@ -41,6 +41,9 @@ def decide(ev):
         "id": key, "type": typ, "actor": acct, "actor_id": actor.get("id"),
         "actor_host": actor.get("host"), "note_id": note_id,
         "text": (note.get("text") or "")[:3000], "reply_id": note.get("replyId"),
+        "visibility": note.get("visibility"),
+        "cw": note.get("cw"),
+        "is_sensitive": bool(note.get("isSensitive")),
         "reaction": inner.get("reaction") if typ == "reaction" else None, "event_id": event_id,
     }]}
 

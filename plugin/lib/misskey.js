@@ -17,7 +17,29 @@ const TIMELINE_ENDPOINTS = new Set([
 ]);
 
 const RECENT_EMOJI = 5;
-const USER_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+const USER_COOLDOWN_MS = 45 * 60 * 1000;
+const MAX_MENTIONS = 3;
+const MAX_ANCESTORS = 6;
+const DAILY_NOTE_LIMIT = 30;
+const FOLLOW_DAILY_LIMIT = 2;
+const FOLLOW_ACCOUNT_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
+const SOCIAL_LOCK_STALE_MS = 60_000;
+const ALLOWED_UPLOAD_SEGMENTS = new Set(['assets', 'sandbox', 'diary']);
+const FORBIDDEN_SEGMENTS = new Set(['private', '.git', '.env', 'node_modules']);
+const SPAM_PATTERNS = [
+  /副業/,
+  /稼げる/,
+  /お小遣い/,
+  /出会い系/,
+  /無料プレゼント/,
+  /フォローしてください/,
+  /DMください/,
+  /telegram/i,
+  /line\.me/i,
+  /line@/i,
+];
+const VISIBILITY_RANK = { specified: 0, followers: 1, home: 2, public: 3 };
 
 export class MisskeyApiError extends Error {
   constructor(message, { status, body } = {}) {
@@ -54,7 +76,41 @@ export function createSettings(config = {}, env = process.env) {
       config.cacheDir || env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
     ),
     userAgent: config.userAgent || 'mugi-dsh-plugin/1.0',
+    dailyNoteLimit: Number(
+      config.dailyNoteLimit || env.MUGI_DAILY_NOTE_LIMIT || DAILY_NOTE_LIMIT,
+    ),
+    followDailyLimit: Number(
+      config.followDailyLimit || env.MUGI_DAILY_FOLLOW_LIMIT || FOLLOW_DAILY_LIMIT,
+    ),
   };
+}
+
+function jstDay(ms) {
+  return new Date(ms).toLocaleDateString('en-CA', { timeZone: 'Asia/Tokyo' });
+}
+
+function parseRetryAfter(value, nowMs) {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.min(60, seconds)) * 1000;
+  const date = Date.parse(value);
+  if (Number.isFinite(date)) {
+    return Math.max(0, Math.min(60, (date - nowMs) / 1000)) * 1000;
+  }
+  return null;
+}
+
+function clampVisibility(requested, parent) {
+  const parentValue = parent in VISIBILITY_RANK ? parent : 'followers';
+  const requestedValue = requested in VISIBILITY_RANK ? requested : parentValue;
+  return VISIBILITY_RANK[requestedValue] <= VISIBILITY_RANK[parentValue]
+    ? requestedValue
+    : parentValue;
+}
+
+function countMentions(text) {
+  if (typeof text !== 'string' || !text) return 0;
+  return (text.match(/@[A-Za-z0-9_.-]+(?:@[A-Za-z0-9_.-]+)?/g) || []).length;
 }
 
 function combinedSignal(signal, timeoutMs = 60_000) {
@@ -161,8 +217,14 @@ export function createMisskeyClient(
           signal,
         },
       );
-      if (response.status === 429 && attempt < 2) {
-        await wait(2 ** (attempt + 1) * 1000);
+      const retryable =
+        response.status === 429 || [502, 503, 504].includes(response.status);
+      if (retryable && attempt < 2) {
+        const retryAfter = parseRetryAfter(
+          response.headers.get('retry-after'),
+          now(),
+        );
+        await wait(retryAfter ?? 2 ** (attempt + 1) * 1000);
         continue;
       }
       if (!response.ok) {
@@ -179,34 +241,48 @@ export function createMisskeyClient(
 
   async function upload(filePath, { name, folderId, sensitive = false, comment, signal } = {}) {
     if (!settings.token) throw new Error('MISSKEY_TOKEN is not set');
-    const data = await fs.readFile(filePath);
-    const fileName = name || path.basename(filePath);
-    const form = new FormData();
-    form.set('name', fileName);
-    form.set('isSensitive', String(Boolean(sensitive)));
-    if (folderId) form.set('folderId', folderId);
-    if (comment) form.set('comment', comment);
-    form.set('file', new Blob([data], { type: mimeType(filePath) }), fileName);
-    const { response, text, parsed } = await send(
-      `${settings.host}/api/drive/files/create`,
-      {
-        method: 'POST',
-        headers: {
-          'User-Agent': settings.userAgent,
-          Authorization: `Bearer ${settings.token}`,
+    const safePath = validateUploadPath(filePath);
+    const data = await fs.readFile(safePath);
+    const fileName = name || path.basename(safePath);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const form = new FormData();
+      form.set('name', fileName);
+      form.set('isSensitive', String(Boolean(sensitive)));
+      if (folderId) form.set('folderId', folderId);
+      if (comment) form.set('comment', comment);
+      form.set('file', new Blob([data], { type: mimeType(safePath) }), fileName);
+      const { response, text, parsed } = await send(
+        `${settings.host}/api/drive/files/create`,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': settings.userAgent,
+            Authorization: `Bearer ${settings.token}`,
+          },
+          body: form,
+          signal,
         },
-        body: form,
-        signal,
-      },
-    );
-    if (!response.ok) {
-      const detail = errorBody(text);
-      throw new MisskeyApiError(
-        `HTTP ${response.status} ${settings.host}/api/drive/files/create: ${JSON.stringify(detail)}`,
-        { status: response.status, body: detail },
       );
+      const retryable =
+        response.status === 429 || [502, 503, 504].includes(response.status);
+      if (retryable && attempt < 2) {
+        const retryAfter = parseRetryAfter(
+          response.headers.get('retry-after'),
+          now(),
+        );
+        await wait(retryAfter ?? 2 ** (attempt + 1) * 1000);
+        continue;
+      }
+      if (!response.ok) {
+        const detail = errorBody(text);
+        throw new MisskeyApiError(
+          `HTTP ${response.status} ${settings.host}/api/drive/files/create: ${JSON.stringify(detail)}`,
+          { status: response.status, body: detail },
+        );
+      }
+      return parsed;
     }
-    return parsed;
+    throw new Error('Misskey upload exhausted retries');
   }
 
   async function readJson(file, fallback) {
@@ -232,8 +308,104 @@ export function createMisskeyClient(
   const ledgerPath = path.join(settings.socialDir, 'ledger.json');
   const affinityPath = path.join(settings.socialDir, 'affinity.json');
   const emojiCachePath = path.join(settings.cacheDir, 'mugi-misskey-emojis.json');
+  const socialLockPath = path.join(settings.socialDir, 'social-state.lock');
 
-  async function ledger() {
+  function validateUploadPath(filePath) {
+    const resolved = path.resolve(String(filePath));
+    const relative = path.relative(settings.memoryDir, resolved);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error('refused: upload path is outside the allowed directories');
+    }
+    const segments = relative.split(path.sep);
+    if (segments.some((segment) => FORBIDDEN_SEGMENTS.has(segment))) {
+      throw new Error('refused: upload path is outside the allowed directories');
+    }
+    if (!segments.some((segment) => ALLOWED_UPLOAD_SEGMENTS.has(segment))) {
+      throw new Error('refused: upload path is outside the allowed directories');
+    }
+    return resolved;
+  }
+
+  function isPathLike(entry) {
+    return (
+      path.isAbsolute(entry) ||
+      entry.startsWith('.') ||
+      entry.startsWith('~') ||
+      entry.includes('/') ||
+      entry.includes('\\')
+    );
+  }
+
+  function prepareFileEntry(entry) {
+    if (typeof entry !== 'string' || !entry) {
+      throw new Error('file entry must be a non-empty string');
+    }
+    if (existsSync(entry) || isPathLike(entry)) {
+      if (!existsSync(entry)) {
+        throw new Error(`refused: upload file not found: ${path.basename(entry)}`);
+      }
+      return { path: validateUploadPath(entry), isPath: true };
+    }
+    return { id: entry, isPath: false };
+  }
+
+  function secretValues() {
+    const values = new Set();
+    if (settings.token) values.add(String(settings.token));
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!value || value.length < 12) continue;
+      if (/(TOKEN|SECRET|PASSWORD|API_KEY|_KEY)$/i.test(key)) values.add(value);
+    }
+    return [...values];
+  }
+
+  function assertNoSecret(...texts) {
+    const secrets = secretValues();
+    for (const text of texts) {
+      if (typeof text !== 'string' || !text) continue;
+      for (const secret of secrets) {
+        if (secret && text.includes(secret)) {
+          throw new Error('refused: note text contains a secret value');
+        }
+      }
+    }
+  }
+
+  async function withSocialLock(fn) {
+    await fs.mkdir(settings.socialDir, { recursive: true });
+    const started = Date.now();
+    let handle;
+    while (true) {
+      try {
+        handle = await fs.open(socialLockPath, 'wx');
+        await handle.writeFile(`${process.pid}\n${Date.now()}\n`, 'utf8');
+        break;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        try {
+          const stat = await fs.stat(socialLockPath);
+          if (Date.now() - stat.mtimeMs > SOCIAL_LOCK_STALE_MS) {
+            await fs.unlink(socialLockPath).catch(() => {});
+            continue;
+          }
+        } catch (statError) {
+          if (statError?.code !== 'ENOENT') throw statError;
+        }
+        if (Date.now() - started > SOCIAL_LOCK_TIMEOUT_MS) {
+          throw new Error('refused: timed out waiting for the social state lock');
+        }
+        await wait(50);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await handle.close().catch(() => {});
+      await fs.unlink(socialLockPath).catch(() => {});
+    }
+  }
+
+  async function readLedgerRaw() {
     const value = await readJson(ledgerPath, {});
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error('ledger.json is not a JSON object');
@@ -241,11 +413,35 @@ export function createMisskeyClient(
     value.replied ??= [];
     value.reactions ??= [];
     value.pending_replies ??= [];
+    value.reply_reservations ??= [];
+    value.note_daily ??= { day: '', count: 0 };
+    value.follows ??= [];
     return value;
   }
 
-  async function saveLedger(value) {
+  async function writeLedgerRaw(value) {
     await writeJsonAtomic(ledgerPath, value);
+  }
+
+  async function ledger() {
+    return withSocialLock(readLedgerRaw);
+  }
+
+  async function saveLedger(value) {
+    await withSocialLock(() => writeLedgerRaw(value));
+  }
+
+  async function readAffinityRaw() {
+    const affinity = await readJson(affinityPath, { users: {} });
+    if (!affinity || typeof affinity !== 'object' || Array.isArray(affinity)) {
+      throw new Error('affinity.json is not a JSON object');
+    }
+    affinity.users ??= {};
+    return affinity;
+  }
+
+  async function writeAffinityRaw(affinity) {
+    await writeJsonAtomic(affinityPath, affinity);
   }
 
   function isMaster(user) {
@@ -295,8 +491,7 @@ export function createMisskeyClient(
     return list;
   }
 
-  async function resolvePendingReplies(acct) {
-    const value = await ledger();
+  function resolvePendingRepliesRaw(value, acct) {
     let changed = false;
     for (const pending of value.pending_replies) {
       if (!pending?.resolved && pending?.acct === acct) {
@@ -304,21 +499,17 @@ export function createMisskeyClient(
         changed = true;
       }
     }
-    if (changed) await saveLedger(value);
+    return changed;
   }
 
-  async function bumpAffinity(acct, { delta, note, setScore } = {}) {
-    if (delta !== undefined && delta !== null && setScore !== undefined && setScore !== null) {
-      throw new Error('cannot use both delta and set_score');
-    }
-    if (delta === undefined && setScore === undefined && note !== undefined) {
-      throw new Error('note requires delta or set_score');
-    }
-    const affinity = await readJson(affinityPath, { users: {} });
-    if (!affinity || typeof affinity !== 'object' || Array.isArray(affinity)) {
-      throw new Error('affinity.json is not a JSON object');
-    }
-    affinity.users ??= {};
+  async function resolvePendingReplies(acct) {
+    await withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      if (resolvePendingRepliesRaw(value, acct)) await writeLedgerRaw(value);
+    });
+  }
+
+  function updateAffinityUser(affinity, acct, { delta, note, setScore } = {}) {
     const user = {
       ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
     };
@@ -328,12 +519,6 @@ export function createMisskeyClient(
       user.score = Math.max(-100, Math.min(100, Number(setScore)));
     } else if (delta !== undefined && delta !== null) {
       user.score = Math.max(-100, Math.min(100, Number(user.score || 0) + Number(delta)));
-    }
-    if (delta === undefined && setScore === undefined) {
-      return { [acct]: user };
-    }
-    if (delta !== undefined && delta !== null && Number(delta) >= 0) {
-      await resolvePendingReplies(acct);
     }
     if (note) {
       const cleaned = String(note).split(/\s+/).join(' ').slice(0, 120);
@@ -345,55 +530,110 @@ export function createMisskeyClient(
     }
     user.last = new Date(now()).toISOString();
     affinity.users[acct] = user;
-    await writeJsonAtomic(affinityPath, affinity);
-    return { [acct]: user };
+    return user;
   }
 
-  async function checkPendingReplies({ hours = 24, penalty = -2, signal } = {}) {
-    const value = await ledger();
-    const cutoff = now() - Number(hours) * 60 * 60 * 1000;
-    const results = [];
-    let changed = false;
-    for (const pending of value.pending_replies) {
-      if (pending?.resolved) continue;
-      if ((pending?.t || 0) * 1000 > cutoff) continue;
-      const acct = pending?.acct;
-      const noteId = pending?.note_id;
-      if (!acct || !noteId || acct === settings.masterAccount) {
-        pending.resolved = true;
-        changed = true;
-        continue;
-      }
-      let note;
-      try {
-        note = await api('notes/show', { noteId }, { signal });
-      } catch (error) {
-        if (!(error instanceof MisskeyApiError)) throw error;
-        pending.resolved = true;
-        changed = true;
-        results.push({ note_id: noteId, acct, status: 'missing' });
-        continue;
-      }
-      if ((note?.reactionCount || 0) > 0 || (note?.repliesCount || 0) > 0) {
-        pending.resolved = true;
-        changed = true;
-        results.push({ note_id: noteId, acct, status: 'responded' });
-      } else {
-        pending.resolved = true;
-        pending.ignored = true;
-        changed = true;
-        await bumpAffinity(acct, {
-          delta: penalty,
-          note: `リプライに${hours}時間反応なし`,
-        });
-        results.push({ note_id: noteId, acct, status: 'ignored', delta: penalty });
-      }
+  async function bumpAffinity(acct, { delta, note, setScore } = {}) {
+    if (delta !== undefined && delta !== null && setScore !== undefined && setScore !== null) {
+      throw new Error('cannot use both delta and set_score');
     }
-    if (changed) await saveLedger(value);
-    return results;
+    const hasUpdate =
+      (delta !== undefined && delta !== null) ||
+      (setScore !== undefined && setScore !== null);
+    if (!hasUpdate && note !== undefined) {
+      throw new Error('note requires delta or set_score');
+    }
+    if (!hasUpdate && note === undefined) {
+      return withSocialLock(async () => {
+        const affinity = await readAffinityRaw();
+        return { [acct]: affinity.users[acct] || { score: 0, notes: '', last: null } };
+      });
+    }
+    return withSocialLock(async () => {
+      const affinity = await readAffinityRaw();
+      const user = updateAffinityUser(affinity, acct, { delta, note, setScore });
+      if (delta !== undefined && delta !== null && Number(delta) >= 0) {
+        const value = await readLedgerRaw();
+        if (resolvePendingRepliesRaw(value, acct)) await writeLedgerRaw(value);
+      }
+      await writeAffinityRaw(affinity);
+      return { [acct]: user };
+    });
   }
 
-  async function checkReaction(note, reaction, { force = false, signal } = {}) {
+  function recordIgnoredAffinity(affinity, acct) {
+    const user = {
+      ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
+    };
+    user.unanswered = Number(user.unanswered || 0) + 1;
+    user.last_ignored_at = new Date(now()).toISOString();
+    if (user.unanswered >= 2) {
+      user.soft_pause_until = new Date(now() + 24 * 60 * 60 * 1000).toISOString();
+    }
+    affinity.users[acct] = user;
+    return user;
+  }
+
+  async function checkPendingReplies({ hours = 24, signal } = {}) {
+    return withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      const affinity = await readAffinityRaw();
+      const cutoff = now() - Number(hours) * 60 * 60 * 1000;
+      const results = [];
+      let ledgerChanged = false;
+      let affinityChanged = false;
+      for (const pending of value.pending_replies) {
+        if (pending?.resolved) continue;
+        if ((pending?.t || 0) * 1000 > cutoff) continue;
+        const acct = pending?.acct;
+        const noteId = pending?.note_id;
+        if (!acct || !noteId || acct === settings.masterAccount) {
+          pending.resolved = true;
+          ledgerChanged = true;
+          continue;
+        }
+        let note;
+        try {
+          note = await api('notes/show', { noteId }, { signal });
+        } catch (error) {
+          if (!(error instanceof MisskeyApiError)) throw error;
+          pending.resolved = true;
+          ledgerChanged = true;
+          results.push({ note_id: noteId, acct, status: 'missing' });
+          continue;
+        }
+        if ((note?.reactionCount || 0) > 0 || (note?.repliesCount || 0) > 0) {
+          pending.resolved = true;
+          ledgerChanged = true;
+          results.push({ note_id: noteId, acct, status: 'responded' });
+        } else {
+          pending.resolved = true;
+          pending.ignored = true;
+          ledgerChanged = true;
+          const user = recordIgnoredAffinity(affinity, acct);
+          affinityChanged = true;
+          results.push({
+            note_id: noteId,
+            acct,
+            status: 'ignored',
+            unanswered: user.unanswered,
+            ...(user.soft_pause_until
+              ? { soft_pause_until: user.soft_pause_until }
+              : {}),
+          });
+        }
+      }
+      if (ledgerChanged) await writeLedgerRaw(value);
+      if (affinityChanged) await writeAffinityRaw(affinity);
+      return results;
+    });
+  }
+
+  async function checkReactionUnlocked(
+    note,
+    reaction,
+    { force = false, ledgerValue, signal } = {},
+  ) {
     if (typeof reaction !== 'string' || reaction.trim() === '') {
       throw new Error('reaction is required');
     }
@@ -410,14 +650,17 @@ export function createMisskeyClient(
       }
     }
     if (force) return;
-    const value = await ledger();
+    const value = ledgerValue || { reactions: [] };
     const recent = value.reactions.slice(-RECENT_EMOJI).map((entry) => entry?.emoji);
     if (recent.includes(reaction)) {
       throw new Error(
         `refused: ${reaction} was one of the last ${RECENT_EMOJI} reactions; pick another (or force=true)`,
       );
     }
-    if (!isMaster(note?.user)) {
+    const mine =
+      note?.myReactions ?? (note?.myReaction ? [note.myReaction] : []);
+    const ownAck = mine.includes('👀');
+    if (!isMaster(note?.user) && !ownAck) {
       const cutoff = now() - USER_COOLDOWN_MS;
       if (
         value.reactions.some(
@@ -425,10 +668,17 @@ export function createMisskeyClient(
         )
       ) {
         throw new Error(
-          'refused: reacted to this user within 3h (or force=true)',
+          'refused: reacted to this user within 45m (or force=true)',
         );
       }
     }
+  }
+
+  async function checkReaction(note, reaction, { force = false, signal } = {}) {
+    return withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      return checkReactionUnlocked(note, reaction, { force, ledgerValue: value, signal });
+    });
   }
 
   async function note(args = {}, { signal } = {}) {
@@ -443,96 +693,158 @@ export function createMisskeyClient(
       to = [],
       file = [],
     } = args;
+    const fileEntries = Array.isArray(file) ? file : [];
+    const preparedFiles = fileEntries.map(prepareFileEntry);
+    const reservation = await withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      const day = jstDay(now());
+      if (value.note_daily.day !== day) value.note_daily = { day, count: 0 };
+      if (value.note_daily.count >= settings.dailyNoteLimit) {
+        throw new Error(`refused: daily note limit reached (${settings.dailyNoteLimit}/day)`);
+      }
+      if (reply && !force) {
+        if (value.replied.includes(reply)) {
+          throw new Error(
+            `refused: already replied to ${reply} (duplicate webhook?); use force=true to reply again`,
+          );
+        }
+        if (value.reply_reservations.some((entry) => entry?.note_id === reply)) {
+          throw new Error(`refused: reply to ${reply} is already in progress`);
+        }
+        value.reply_reservations.push({ note_id: reply, t: now() / 1000 });
+      }
+      value.note_daily.count += 1;
+      await writeLedgerRaw(value);
+      return { day };
+    });
     const params = { visibility };
     if (text !== undefined && text !== null) params.text = text;
     if (cw) params.cw = cw;
     let replyAcct = null;
-    if (reply) {
-      const value = await ledger();
-      if (!force && value.replied.includes(reply)) {
-        throw new Error(
-          `refused: already replied to ${reply} (duplicate webhook?); use force=true to reply again`,
-        );
-      }
-      params.replyId = reply;
-      const target = await api('notes/show', { noteId: reply }, { signal });
-      const user = target?.user;
-      if (!user) throw new Error('reply target note has no user');
-      if (!force && !isMaster(user) && !(await isMutual(user.id, { signal }))) {
-        throw new Error('refused: reply target is not a mutual follow (use force=true to override)');
-      }
-      const self = await me({ signal });
-      if (user.username !== self?.username) {
-        const acct = `@${user.username}${user.host ? `@${user.host}` : ''}`;
-        replyAcct = acct;
-        if (params.text !== undefined && !params.text.startsWith(acct)) {
-          params.text = `${acct} ${params.text}`;
+    let posted = false;
+    let createdId = null;
+    try {
+      if (reply) {
+        params.replyId = reply;
+        const target = await api('notes/show', { noteId: reply }, { signal });
+        const user = target?.user;
+        if (!user) throw new Error('reply target note has no user');
+        if (!force && !isMaster(user) && !(await isMutual(user.id, { signal }))) {
+          throw new Error('refused: reply target is not a mutual follow (use force=true to override)');
+        }
+        const self = await me({ signal });
+        if (user.username !== self?.username) {
+          const acct = `@${user.username}${user.host ? `@${user.host}` : ''}`;
+          replyAcct = acct;
+          if (params.text !== undefined && !params.text.startsWith(acct)) {
+            params.text = `${acct} ${params.text}`;
+          }
+        }
+        params.visibility = clampVisibility(visibility, target.visibility);
+        if (
+          params.visibility === 'specified' &&
+          (!Array.isArray(to) || to.length === 0) &&
+          Array.isArray(target.visibleUserIds)
+        ) {
+          params.visibleUserIds = [...target.visibleUserIds];
         }
       }
-    }
-    if (renote) params.renoteId = renote;
-    if (Array.isArray(file) && file.length > 0) {
-      params.fileIds = await Promise.all(
-        file.map(async (entry) => {
-          if (!existsSync(entry)) return entry;
-          const uploaded = await upload(entry, { signal });
-          return uploaded?.id;
-        }),
-      );
-    }
-    if (Array.isArray(to) && to.length > 0) {
-      params.visibleUserIds = await Promise.all(
-        to.map(async (acct) => (await resolveUser(acct, { signal }))?.id),
-      );
-    }
-    if (localOnly) params.localOnly = true;
-    const response = await api('notes/create', params, { signal });
-    const created = response?.createdNote;
-    if (!created?.id) throw new Error('notes/create returned no createdNote');
-    if (reply) {
-      const value = await ledger();
-      value.replied = [...value.replied, reply].slice(-1000);
-      if (replyAcct && replyAcct !== settings.masterAccount) {
-        value.pending_replies = [
-          ...value.pending_replies,
-          {
-            note_id: created.id,
-            acct: replyAcct,
-            t: now() / 1000,
-            resolved: false,
-          },
-        ].slice(-200);
+      if (renote) params.renoteId = renote;
+      if (countMentions(params.text) > MAX_MENTIONS) {
+        throw new Error(`refused: too many mentions (max ${MAX_MENTIONS})`);
       }
-      await saveLedger(value);
+      assertNoSecret(params.text, params.cw);
+      if (preparedFiles.length > 0) {
+        params.fileIds = await Promise.all(
+          preparedFiles.map(async (entry) => {
+            if (!entry.isPath) return entry.id;
+            const uploaded = await upload(entry.path, { signal });
+            if (!uploaded?.id) throw new Error('upload returned no file id');
+            return uploaded.id;
+          }),
+        );
+      }
+      if (Array.isArray(to) && to.length > 0) {
+        params.visibleUserIds = await Promise.all(
+          to.map(async (acct) => (await resolveUser(acct, { signal }))?.id),
+        );
+      }
+      if (localOnly) params.localOnly = true;
+      const response = await api('notes/create', params, { signal });
+      posted = true;
+      const created = response?.createdNote;
+      if (!created?.id) throw new Error('notes/create returned no createdNote');
+      createdId = created.id;
+    } catch (error) {
+      if (!posted) {
+        await withSocialLock(async () => {
+          const value = await readLedgerRaw();
+          value.reply_reservations = value.reply_reservations.filter(
+            (entry) => entry?.note_id !== reply,
+          );
+          if (value.note_daily.day === reservation.day && value.note_daily.count > 0) {
+            value.note_daily.count -= 1;
+          }
+          await writeLedgerRaw(value);
+        }).catch(() => {});
+      }
+      throw error;
     }
+    await withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      value.reply_reservations = value.reply_reservations.filter(
+        (entry) => entry?.note_id !== reply,
+      );
+      if (reply) {
+        value.replied = [...value.replied, reply].slice(-1000);
+        if (replyAcct && replyAcct !== settings.masterAccount) {
+          value.pending_replies = [
+            ...value.pending_replies,
+            {
+              note_id: createdId,
+              acct: replyAcct,
+              t: now() / 1000,
+              resolved: false,
+            },
+          ].slice(-200);
+        }
+      }
+      await writeLedgerRaw(value);
+    });
     return {
-      id: created.id,
-      url: `${settings.host}/notes/${created.id}`,
+      id: createdId,
+      url: `${settings.host}/notes/${createdId}`,
       ...(replyAcct ? { replyAcct } : {}),
     };
   }
 
   async function react(noteId, reaction, { force = false, keepAck = false, signal } = {}) {
-    const target = await api('notes/show', { noteId }, { signal });
-    await checkReaction(target, reaction, { force, signal });
-    const mine =
-      target?.myReactions ?? (target?.myReaction ? [target.myReaction] : []);
-    if (!keepAck && reaction !== '👀' && mine.includes('👀')) {
-      await api('notes/reactions/delete', { noteId, reaction: '👀' }, { signal });
-    }
-    await api('notes/reactions/create', { noteId, reaction }, { signal });
-    const value = await ledger();
-    value.reactions = [
-      ...value.reactions,
-      {
-        t: now() / 1000,
-        emoji: reaction,
-        user: target?.user?.id,
-        note: noteId,
-      },
-    ].slice(-200);
-    await saveLedger(value);
-    return { ok: true, noteId, reaction };
+    return withSocialLock(async () => {
+      const target = await api('notes/show', { noteId }, { signal });
+      const value = await readLedgerRaw();
+      await checkReactionUnlocked(target, reaction, {
+        force,
+        ledgerValue: value,
+        signal,
+      });
+      const mine =
+        target?.myReactions ?? (target?.myReaction ? [target.myReaction] : []);
+      if (!keepAck && reaction !== '👀' && mine.includes('👀')) {
+        await api('notes/reactions/delete', { noteId, reaction: '👀' }, { signal });
+      }
+      await api('notes/reactions/create', { noteId, reaction }, { signal });
+      value.reactions = [
+        ...value.reactions,
+        {
+          t: now() / 1000,
+          emoji: reaction,
+          user: target?.user?.id,
+          note: noteId,
+        },
+      ].slice(-200);
+      await writeLedgerRaw(value);
+      return { ok: true, noteId, reaction };
+    });
   }
 
   async function unreact(noteId, reaction, { signal } = {}) {
@@ -555,12 +867,28 @@ export function createMisskeyClient(
     return api('i/notifications', { limit }, { signal });
   }
 
-  async function thread({ noteId, limit = 30, signal } = {}) {
+  async function thread({ noteId, limit = 30, maxAncestors = MAX_ANCESTORS, signal } = {}) {
     const [target, children] = await Promise.all([
       api('notes/show', { noteId }, { signal }),
       api('notes/children', { noteId, limit }, { signal }),
     ]);
-    return { note: target, children };
+    const ancestors = [];
+    const seen = new Set([noteId]);
+    let current = target?.replyId;
+    for (let index = 0; index < Number(maxAncestors) && current; index += 1) {
+      if (seen.has(current)) break;
+      seen.add(current);
+      try {
+        const parent = await api('notes/show', { noteId: current }, { signal });
+        if (!parent) break;
+        ancestors.unshift(parent);
+        current = parent.replyId;
+      } catch (error) {
+        if (!(error instanceof MisskeyApiError)) throw error;
+        break;
+      }
+    }
+    return { note: target, ancestors, children };
   }
 
   async function timeline({ limit = 20, signal } = {}) {
@@ -588,10 +916,84 @@ export function createMisskeyClient(
     };
   }
 
-  async function follow(acct, { signal } = {}) {
+  async function follow(acct, { force = false, signal } = {}) {
     const target = await resolveUser(acct, { signal });
-    await api('following/create', { userId: target?.id }, { signal });
-    return { ok: true, user: acct };
+    if (!target?.id) throw new Error('follow target not found');
+    if (!force) {
+      if (target.isBot === true) {
+        throw new Error('refused: bot account');
+      }
+      const createdAt = Date.parse(target.createdAt || '');
+      if (Number.isFinite(createdAt) && now() - createdAt < FOLLOW_ACCOUNT_MIN_AGE_MS) {
+        throw new Error('refused: account is too new to follow autonomously');
+      }
+      let recent;
+      try {
+        recent = await api(
+          'users/notes',
+          { userId: target.id, limit: 5 },
+          { signal },
+        );
+      } catch (error) {
+        if (error instanceof MisskeyApiError) {
+          throw new Error('refused: could not verify recent notes');
+        }
+        throw error;
+      }
+      if (!Array.isArray(recent)) {
+        throw new Error('refused: could not verify recent notes');
+      }
+      if (
+        recent.some(
+          (note) =>
+            typeof note?.text === 'string' &&
+            SPAM_PATTERNS.some((pattern) => pattern.test(note.text)),
+        )
+      ) {
+        throw new Error('refused: recent notes look like spam');
+      }
+    }
+    const relation = await api('users/relation', { userId: target.id }, { signal });
+    const rel = Array.isArray(relation) ? relation[0] : relation;
+    if (rel?.isFollowing) throw new Error('refused: already following');
+    const reservation = await withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      const day = jstDay(now());
+      const followsToday = value.follows.filter(
+        (entry) => entry?.t && jstDay(entry.t * 1000) === day,
+      ).length;
+      if (!force && followsToday >= settings.followDailyLimit) {
+        throw new Error(
+          `refused: daily follow limit reached (${settings.followDailyLimit}/day)`,
+        );
+      }
+      value.follows = [
+        ...value.follows,
+        { acct, t: now() / 1000, pending: true },
+      ];
+      await writeLedgerRaw(value);
+      return { day, followsToday };
+    });
+    try {
+      await api('following/create', { userId: target.id }, { signal });
+    } catch (error) {
+      await withSocialLock(async () => {
+        const value = await readLedgerRaw();
+        value.follows = value.follows.filter(
+          (entry) => !(entry?.acct === acct && entry?.pending === true),
+        );
+        await writeLedgerRaw(value);
+      }).catch(() => {});
+      throw error;
+    }
+    await withSocialLock(async () => {
+      const value = await readLedgerRaw();
+      for (const entry of value.follows) {
+        if (entry?.acct === acct && entry?.pending === true) entry.pending = false;
+      }
+      await writeLedgerRaw(value);
+    });
+    return { ok: true, user: acct, follows_today: reservation.followsToday + 1 };
   }
 
   async function unfollow(acct, { signal } = {}) {

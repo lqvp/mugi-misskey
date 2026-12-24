@@ -8,6 +8,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+PRIORITY_BY_KIND = {
+    "webhook": 100,
+    "notify-thread": 50,
+    "notify": 20,
+    "wander": 0,
+}
+
 
 class JobStore:
     def __init__(self, path: Path | str) -> None:
@@ -43,15 +50,47 @@ class JobStore:
             );
             """
         )
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(jobs)").fetchall()
+        }
+        if "priority" not in columns:
+            self._conn.execute(
+                "ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0"
+            )
+        if "sync_status" not in columns:
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN sync_status TEXT")
+        if "sync_error" not in columns:
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN sync_error TEXT")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_status_priority "
+            "ON jobs(status, priority DESC, id)"
+        )
         self._conn.commit()
 
-    def enqueue(self, kind: str, dedupe_key: str, payload: dict[str, Any]) -> tuple[int | None, bool]:
+    def enqueue(
+        self,
+        kind: str,
+        dedupe_key: str,
+        payload: dict[str, Any],
+        *,
+        priority: int | None = None,
+    ) -> tuple[int | None, bool]:
         now = time.time()
+        if priority is None:
+            priority = PRIORITY_BY_KIND.get(kind, 0)
         with self._lock:
             try:
                 cur = self._conn.execute(
-                    "INSERT INTO jobs(kind, dedupe_key, payload, status, created_at) VALUES(?, ?, ?, 'queued', ?)",
-                    (kind, dedupe_key, json.dumps(payload, ensure_ascii=False), now),
+                    "INSERT INTO jobs(kind, dedupe_key, payload, status, created_at, priority) "
+                    "VALUES(?, ?, ?, 'queued', ?, ?)",
+                    (
+                        kind,
+                        dedupe_key,
+                        json.dumps(payload, ensure_ascii=False),
+                        now,
+                        int(priority),
+                    ),
                 )
                 self._conn.commit()
                 return int(cur.lastrowid), True
@@ -96,7 +135,8 @@ class JobStore:
     def claim_next(self) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1"
+                "SELECT * FROM jobs WHERE status = 'queued' "
+                "ORDER BY priority DESC, id ASC LIMIT 1"
             ).fetchone()
             if row is None:
                 return None
@@ -127,6 +167,58 @@ class JobStore:
                 (time.time(), error[:2000], job_id),
             )
             self._conn.commit()
+
+    def mark_sync(self, job_id: int, status: str, error: str | None = None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE jobs SET sync_status = ?, sync_error = ? WHERE id = ?",
+                (status, error[:2000] if error else None, job_id),
+            )
+            self._conn.commit()
+
+    def sync_failed_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE sync_status = 'failed' ORDER BY id"
+            ).fetchall()
+            return [self._job_from_row(row) for row in rows if row is not None]
+
+    def oldest_queued_age_sec(self, now: float | None = None) -> float | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(created_at) AS oldest FROM jobs WHERE status = 'queued'"
+            ).fetchone()
+        if row is None or row["oldest"] is None:
+            return None
+        return max(0.0, (time.time() if now is None else now) - float(row["oldest"]))
+
+    def last_job_created_at(self, kind: str) -> float | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(created_at) AS latest FROM jobs WHERE kind = ?",
+                (kind,),
+            ).fetchone()
+        if row is None or row["latest"] is None:
+            return None
+        return float(row["latest"])
+
+    def count_created_since(self, since: float) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE created_at >= ?",
+                (since,),
+            ).fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    def recent_failure_count(self, since: float) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM jobs "
+                "WHERE status = 'failed' AND finished_at >= ? "
+                "AND (error IS NULL OR error NOT LIKE 'circuit breaker%')",
+                (since,),
+            ).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def recover_running(self) -> int:
         with self._lock:

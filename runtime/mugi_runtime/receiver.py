@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from . import config, gate, misskey_api, preflight, store
+from . import config, gate, health, preflight, store
 
 LOG = logging.getLogger("mugi_runtime.receiver")
 ACCEPTED_PATHS = {"/webhook", "/mugi/webhook"}
@@ -42,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
         if self.path in {"/health", "/mugi/health"}:
-            self._send_json(200, {"ok": True, "jobs": self.server.job_store.counts()})
+            self._send_json(200, health.health_payload(self.server.job_store))
             return
         self._send_json(404, {"error": "not found"})
 
@@ -137,17 +137,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(item_id, str) or not item_id:
             item_id = result.get("run_id") or f"event:{time.time_ns()}"
         dedupe_key = f"webhook:{item_id}"
-        thread_root_id = item.get("thread_root_id")
-        session_key = (
-            f"thread:{thread_root_id}"
-            if isinstance(thread_root_id, str) and thread_root_id
-            else None
-        )
         job_payload = {
             "items": items,
             "run_id": result.get("run_id"),
             "received_at": time.time(),
-            "session_key": session_key,
         }
         job_id, created = self.server.job_store.enqueue("webhook", dedupe_key, job_payload)
         LOG.info(
@@ -157,15 +150,6 @@ class Handler(BaseHTTPRequestHandler):
             job_id,
             created,
         )
-
-        if created and item_type in NOTE_TYPES:
-            try:
-                misskey_api.api(
-                    "notes/reactions/create",
-                    {"noteId": note_id, "reaction": "👀"},
-                )
-            except misskey_api.MisskeyApiError as exc:
-                LOG.warning("ack failed: %s", exc)
 
         self._send_json(202 if created else 200, {"accepted": True, "duplicate": not created})
 

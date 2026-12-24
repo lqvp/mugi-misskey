@@ -1,6 +1,7 @@
 """Run the Devin-era preflight scripts with the same file contract."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -16,6 +17,8 @@ from . import config, misskey_api
 LOG = logging.getLogger("mugi_runtime.preflight")
 NOTE_TYPES = {"mention", "reply", "quote"}
 MAX_THREAD_DEPTH = 20
+_WEBHOOK_CHECK = None
+_WEBHOOK_CHECK_PATH: Path | None = None
 
 
 class PreflightError(RuntimeError):
@@ -49,6 +52,22 @@ def _read_output(path: Path) -> dict[str, Any]:
     return data
 
 
+def _load_webhook_check():
+    global _WEBHOOK_CHECK, _WEBHOOK_CHECK_PATH
+    script = config.RUNTIME_DIR / "preflight" / "webhook_check.py"
+    if not script.is_file():
+        raise PreflightError(f"preflight script missing: {script}")
+    if _WEBHOOK_CHECK is None or _WEBHOOK_CHECK_PATH != script:
+        spec = importlib.util.spec_from_file_location("mugi_webhook_check", script)
+        if spec is None or spec.loader is None:
+            raise PreflightError(f"could not load preflight script: {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WEBHOOK_CHECK = module
+        _WEBHOOK_CHECK_PATH = script
+    return _WEBHOOK_CHECK
+
+
 def resolve_thread_root(note_id: str, *, max_depth: int = MAX_THREAD_DEPTH) -> str:
     """Walk replyId to the top of the reply tree, falling back to the last known note."""
     current = note_id
@@ -76,33 +95,16 @@ def resolve_thread_root(note_id: str, *, max_depth: int = MAX_THREAD_DEPTH) -> s
 
 def run_webhook(payload: dict[str, Any], run_id: str | None = None) -> dict[str, Any]:
     run_id = run_id or uuid.uuid4().hex
-    script = config.RUNTIME_DIR / "preflight" / "webhook_check.py"
-    with tempfile.TemporaryDirectory(prefix="mugi-webhook-preflight-") as tmp:
-        event_path = Path(tmp) / "event.json"
-        output_path = Path(tmp) / "output.json"
-        event_path.write_text(
-            json.dumps({"payload": payload}, ensure_ascii=False), encoding="utf-8"
+    try:
+        result = _load_webhook_check().decide(
+            {"payload": payload}, bot_username=config.BOT_USERNAME
         )
-        env = os.environ.copy()
-        env.update(
-            {
-                "EVENT_FILE": str(event_path),
-                "OUTPUT_FILE": str(output_path),
-                "RUN_ID": run_id,
-                "BOT_USERNAME": config.BOT_USERNAME,
-            }
-        )
-        _run_script(script, env)
-        result = _read_output(output_path)
+    except PreflightError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - malformed external payload boundary
+        result = {"run": False, "reason": f"preflight error: {type(exc).__name__}"}
     if "run" not in result and isinstance(result.get("items"), list):
         result["run"] = True
-    if result.get("run") is True and isinstance(result.get("items"), list):
-        for item in result["items"]:
-            if not isinstance(item, dict) or item.get("type") not in NOTE_TYPES:
-                continue
-            note_id = item.get("note_id")
-            if isinstance(note_id, str) and note_id:
-                item["thread_root_id"] = resolve_thread_root(note_id)
     result["run_id"] = run_id
     return result
 
@@ -122,5 +124,7 @@ def run_wander(run_id: str | None = None) -> dict[str, Any]:
         )
         _run_script(script, env)
         result = _read_output(output_path)
+    if "run" not in result and isinstance(result.get("items"), list):
+        result["run"] = True
     result["run_id"] = run_id
     return result

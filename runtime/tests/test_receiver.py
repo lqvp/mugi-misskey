@@ -64,6 +64,7 @@ class ReceiverTests(unittest.TestCase):
             mock.patch.object(config, "RUNTIME_DIR", ROOT),
             mock.patch.object(config, "BOT_USERNAME", "examplebot"),
             mock.patch.object(config, "MISSKEY_HOST", "https://misskey.example.com"),
+            mock.patch.object(config, "WORKER_LOCK", Path(self.tmp.name) / "worker.lock"),
             mock.patch.object(misskey_api, "api", side_effect=fake_api),
             mock.patch.object(gate, "PRIVILEGED_USERS", {"owner-id": None}),
             mock.patch.object(gate, "RATE_LIMIT_EXEMPT_USERS", {}),
@@ -137,17 +138,15 @@ class ReceiverTests(unittest.TestCase):
         self.assertTrue(body["duplicate"])
         self.assertEqual(self.store.counts()["queued"], 1)
         acks = [c for c in self.api_calls if c[0] == "notes/reactions/create"]
-        self.assertEqual(len(acks), 1)
-        self.assertEqual(acks[0][1]["noteId"], "note1")
-        self.assertEqual(acks[0][1]["reaction"], "👀")
+        self.assertEqual(acks, [])
 
-    def test_mention_job_carries_the_thread_session_key(self):
+    def test_mention_job_leaves_thread_resolution_to_the_worker(self):
         status, body = self.post(mention_payload())
         self.assertEqual(status, 202)
         job = self.store.claim_next()
         self.assertIsNotNone(job)
-        self.assertEqual(job["payload"]["session_key"], "thread:note1")
-        self.assertEqual(job["payload"]["items"][0]["thread_root_id"], "note1")
+        self.assertIsNone(job["payload"].get("session_key"))
+        self.assertIsNone(job["payload"]["items"][0].get("thread_root_id"))
 
     def test_preflight_rejection_does_not_enqueue(self):
         status, body = self.post(mention_payload(username="examplebot"))
@@ -175,6 +174,12 @@ class ReceiverTests(unittest.TestCase):
                 body = json.loads(res.read())
             self.assertTrue(body["ok"])
             self.assertIn("jobs", body)
+            self.assertIn("worker_alive", body)
+            self.assertIn("oldest_queued_age_sec", body)
+            self.assertIn("last_wander_queued_at", body)
+            self.assertIn("retry_queue_len", body)
+            self.assertIn("dead_letter_len", body)
+            self.assertIn("last_sync_ok", body)
 
 
 if __name__ == "__main__":

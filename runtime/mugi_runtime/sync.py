@@ -1,8 +1,10 @@
 """Commit and push the mugi memory workspace."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from . import config
@@ -30,6 +32,52 @@ def _copy_private(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
     dst.chmod(0o600)
+
+
+def read_sync_state() -> dict:
+    try:
+        data = json.loads(config.SYNC_STATE_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_sync_state(ok: bool, error: str | None = None) -> None:
+    path = config.SYNC_STATE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "ok": bool(ok),
+                "error": (str(error)[:500] if error else None),
+                "at": time.time(),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def trim_wander_state() -> bool:
+    path = config.MEMORY_DIR / "files" / "misskey-social" / "wander.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    recent = data.get("recent")
+    if not isinstance(recent, list) or len(recent) <= config.WANDER_RECENT_LIMIT:
+        return False
+    data["recent"] = recent[-config.WANDER_RECENT_LIMIT:]
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(path)
+    return True
 
 
 def sync_private_files() -> None:
@@ -79,6 +127,7 @@ def sync_private_files() -> None:
 def sync_memory(message: str = "chore: sync mugi memory") -> bool:
     if not (config.MEMORY_DIR / ".git").exists():
         raise SyncError(f"memory repo not found at {config.MEMORY_DIR}")
+    trim_wander_state()
     sync_private_files()
     _git(["add", "-A"])
     staged = _git(["diff", "--cached", "--quiet"], check=False)

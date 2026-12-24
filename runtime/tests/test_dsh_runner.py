@@ -17,11 +17,13 @@ class DshRunnerTests(unittest.TestCase):
         self.memory = root / "memory"
         self.memory.mkdir()
         self.argv_log = root / "argv.log"
+        self.prompt_log = root / "prompt.log"
         self.script = root / "fake-dsh"
         self.script.write_text(
             "#!/usr/bin/env python3\n"
             "import json, sys\n"
             f"open({str(self.argv_log)!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv) + '\\n')\n"
+            f"open({str(self.prompt_log)!r}, 'a', encoding='utf-8').write(sys.stdin.read() + '\\n---\\n')\n"
             "print(json.dumps({'type':'session','sessionId':'session-test'}))\n"
             "print(json.dumps({'type':'final','reason':{'kind':'completed'},'text':'OK'}))\n",
             encoding="utf-8",
@@ -53,7 +55,25 @@ class DshRunnerTests(unittest.TestCase):
     def test_persistent_session_is_saved(self):
         result = dsh_runner.run_agent("hello", dry_run=False)
         self.assertEqual(result["session_id"], "session-test")
+        self.assertEqual(result["prompt_chars"], len("hello"))
+        self.assertIn("duration_ms", result)
         self.assertEqual(config.SESSION_FILE.read_text(encoding="utf-8").strip(), "session-test")
+
+    def test_prompt_is_passed_via_stdin(self):
+        dsh_runner.run_agent("hello via stdin", dry_run=False)
+        calls = self._argv_calls()
+        self.assertEqual(calls[-1][-1], "-")
+        self.assertIn("hello via stdin", self.prompt_log.read_text(encoding="utf-8"))
+
+    def test_debug_log_rotation_keeps_the_newest_100(self):
+        config.ensure_state_dirs()
+        for index in range(105):
+            (config.LOG_DIR / f"dsh-20200101T000000-{index}.log").write_text(
+                "old", encoding="utf-8"
+            )
+        dsh_runner._write_debug_log(1, "out", "err")
+        logs = list(config.LOG_DIR.glob("dsh-*.log"))
+        self.assertLessEqual(len(logs), 100)
 
     def _argv_calls(self):
         if not self.argv_log.exists():

@@ -108,6 +108,20 @@ class SyncTests(unittest.TestCase):
         ).stdout
         self.assertIn("private/env/dsh.env", names)
 
+    def test_trim_wander_state_keeps_the_latest_entries(self):
+        path = self.repo / "files" / "misskey-social" / "wander.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            '{"recent": [' + ",".join(f'{{"n": {index}}}' for index in range(205)) + "]}",
+            encoding="utf-8",
+        )
+        self.assertTrue(sync.trim_wander_state())
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["recent"]), 200)
+        self.assertEqual(data["recent"][-1], {"n": 204})
+
 
 if __name__ == "__main__":
     unittest.main()
