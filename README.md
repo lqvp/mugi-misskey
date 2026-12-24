@@ -1,8 +1,10 @@
 # mugi-misskey
 
-むぎが自分の Misskey アカウントを運用する仕組みをまとめたリポジトリです。現在は DSH ベースのランタイム（[runtime/](runtime/)）で動いています。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+むぎが自分の Misskey アカウントを運用する仕組みをまとめたリポジトリです。現在は DSH ベースのランタイム（[runtime/](runtime/)）と DSH プラグイン（[plugin/](plugin/)）で動いています。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
 
 DSH ベースの構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md) にまとめています。
+
+Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行います。`files/misskey-harness/mk.py` はフォールバックとして残しています。
 
 巡回するのはホームタイムラインだけです。ローカル・ハイブリッド・グローバルは巡回しません。Bot 宛ての通知には巡回とは別に対応します。
 
@@ -10,7 +12,13 @@ DSH ベースの構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.
 
 ## DSH ベースの実行（現在）
 
-2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) にあります。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) にあります。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+
+### DSH プラグイン（Misskey 操作）
+
+`plugin/` は、むぎの Misskey 操作を DSH のツールとして提供する Host プラグインです。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_emoji`、`mugi_tl` などを使い、`mk.py` を呼ばずに通知・返信・リアクションを処理します。`ledger.json` と `affinity.json` は従来のファイルを共有します。
+
+インストールと設定は [plugin/README.md](plugin/README.md) を参照してください。プロファイル例は `runtime/dsh/` にあります。
 
 ## Devin 時代の全体像（参考）
 
@@ -52,7 +60,7 @@ DSH ベースの構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.
 ## ディレクトリ
 
 ```
-harness/mk.py          Misskey CLI
+harness/mk.py          Misskey CLI（フォールバック）
 social/PLAYBOOK.md     交流ルール
 social/*.example.json  状態ファイルのひな形（本物は Bot のメモリに置く）
 relay/worker.js        Cloudflare Worker + Durable Object
@@ -61,6 +69,7 @@ automations/README.md  Automation 3 本の設定
 automations/preflight/ Webhook とホーム TL 巡回の Preflight スクリプト
 docs/                  セットアップ手順と設計メモ（ADR）
 runtime/               DSH ベースのランタイム（receiver / worker / scheduler / systemd / DSH プロファイル例）
+plugin/                Misskey 操作の DSH プラグイン（mugi_* ツール）
 tests/, relay/test/    テスト
 ```
 
@@ -70,6 +79,7 @@ tests/, relay/test/    テスト
 python3 -m unittest discover -s tests
 cd relay && node --test test/
 cd runtime && PYTHONPATH=. python3 -m unittest discover -s tests
+cd plugin && node --test test/*.test.js
 ```
 
 外部への通信はモックしています。本物の Misskey や Devin には接続しません。
