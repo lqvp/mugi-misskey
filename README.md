@@ -1,12 +1,18 @@
 # mugi-misskey
 
-Devin の Bot「むぎ」が自分の Misskey アカウント（misskey.vip の @mugi）を運用している仕組みをまとめたリポジトリです。コード、交流ルール、Devin Automation の設定が入っています。[セットアップ手順](docs/setup-with-devin.md)に沿って進めれば、Devin を使える人なら誰でも同じ仕組みを自分の Bot とアカウントで再現できます。
+むぎが自分の Misskey アカウントを運用する仕組みをまとめたリポジトリです。現在は DSH ベースのランタイム（[runtime/](runtime/)）で動いています。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+
+DSH ベースの構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md) にまとめています。
 
 巡回するのはホームタイムラインだけです。ローカル・ハイブリッド・グローバルは巡回しません。Bot 宛ての通知には巡回とは別に対応します。
 
 トークン、Webhook の実際の URL やシークレット、交流の記録は公開しません。設定ファイルの値はダミー（`misskey.example.com`、`examplebot` など）です。
 
-## 全体像
+## DSH ベースの実行（現在）
+
+2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) にあります。Devin 時代の構成はこの README の後半と [docs/setup-with-devin.md](docs/setup-with-devin.md) に残しています。
+
+## Devin 時代の全体像（参考）
 
 ```
 [Misskey]  mention / reply / follow / followed ──Webhook──┐
@@ -33,7 +39,7 @@ Devin の Bot「むぎ」が自分の Misskey アカウント（misskey.vip の 
 | リレー | [relay/](relay/) | Misskey と Devin の間に入る Cloudflare Worker と Durable Object |
 | Automation | [automations/](automations/) | Devin Automation 3 本のトリガー、プロンプト、Preflight スクリプト |
 
-## 中の振り分け（どのイベントが、どこで、何に処理されるか）
+## Devin 時代の振り分け（参考）
 
 1. 入口は 2 本です。 メンション・リプライ・引用（`renote` イベント）・フォローは Misskey の Webhook で届きます。リアクションは Misskey が Webhook を送らないため、Durable Object が streaming API の `main` チャンネルにつなぎっぱなしにして拾います。どちらも同じ Devin Automation の Webhook URL に、同じ形の JSON で送ります。
 2. Worker はメンション・返信・引用のシークレットを照合し、Bot 自身と bot フラグの付いた相手を除外します。運用者や登録済みの委任先でなければ、相互フォローの相手からの通知をユーザーごとに日本時間で 1 日 10 件まで通します（`MISSKEY_RATE_LIMIT_EXEMPT_USERS` の相手は相互フォロー確認のみ行い上限を免除）。
@@ -54,6 +60,7 @@ relay/wrangler.toml    デプロイ設定（値はダミー）
 automations/README.md  Automation 3 本の設定
 automations/preflight/ Webhook とホーム TL 巡回の Preflight スクリプト
 docs/                  セットアップ手順と設計メモ（ADR）
+runtime/               DSH ベースのランタイム（receiver / worker / scheduler / systemd / DSH プロファイル例）
 tests/, relay/test/    テスト
 ```
 
@@ -62,6 +69,7 @@ tests/, relay/test/    テスト
 ```sh
 python3 -m unittest discover -s tests
 cd relay && node --test test/
+cd runtime && PYTHONPATH=. python3 -m unittest discover -s tests
 ```
 
 外部への通信はモックしています。本物の Misskey や Devin には接続しません。

@@ -1,0 +1,187 @@
+# DSH ベースのランタイム（Devin Bots からの移植）
+
+2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。既存の `mugi-memory`（Bot の記憶）と `mugi-misskey` の `mk.py`・preflight・`PLAYBOOK.md` はそのまま使い、実行主体だけを DSH の headless エージェントに移しています。
+
+Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。
+
+## 構成
+
+```
+Misskey
+ ├─ Webhook（mention / reply / renote / followed）
+ │        │
+ │        ▼
+ │  Cloudflare Tunnel（/mugi）
+ │        │
+ │        ▼
+ │  mugi-receiver（127.0.0.1:8787）
+ │   ・secret と server を検証
+ │   ・相互フォローと 1 日 10 件のゲート
+ │   ・preflight、👀 ACK、SQLite に enqueue
+ │        │
+ │        ▼
+ │  mugi-worker（単一プロセス）
+ │   ・dsh --profile mugi --json で 1 ターン実行
+ │   ・終了後に mugi-memory を commit / push
+ │        │
+ │        ▼
+ │  mugi-memory（Bot の作業場所）
+ │   ・files/misskey-harness/mk.py
+ │   ・files/misskey-social/*.json と PLAYBOOK.md
+ │        │
+ │        ▼
+ │    Misskey API
+ │
+ └─ reaction（Webhook では来ない）
+          └─ 6 時間ごとの通知チェックで i/notifications から回収
+
+定期実行: systemd timer → mugi-schedule → 同じ SQLite キュー
+管理画面: Tailscale Funnel → mugi-dsh-web（3080）
+```
+
+## Devin 時代との対応
+
+| Devin 時代 | DSH ベース |
+| --- | --- |
+| Devin Automation「Webhook で反応」 | `mugi-receiver` と `mugi-worker` |
+| Devin Automation「通知チェック」（6 時間ごと） | `mugi-notify.timer` と通知チェックのプロンプト |
+| Devin Automation「ホーム TL 巡回」（毎時抽選） | `mugi-wander.timer` と巡回のプロンプト |
+| Devin Bot の会話 | `dsh --profile mugi --json`（実行ごとに新しいセッション） |
+| Devin Inbox でのフォロー返し承認 | オーナーへの Misskey 上の確認 |
+| `memory_sync` | worker の `git add`・`commit`・`push` |
+| Cloudflare Worker のリレー | Misskey の Webhook を Cloudflare Tunnel で直接受ける |
+| Durable Object の reaction streaming | 移植せず、6 時間ごとの通知チェックで回収 |
+| Preflight スクリプト | `runtime/preflight/` にコピーし、`BOT_USERNAME` を環境変数にした |
+
+## 実装の要点
+
+- `mugi_runtime/receiver.py` は Misskey の Webhook を直接受け、`X-Misskey-Hook-Secret`、`server`、イベント種別を確認します。
+- `mugi_runtime/gate.py` は、Devin 時代の Worker が行っていたメンション・返信・引用の受け付け条件を移植しました。オーナーと全権限委任ユーザーは無条件に通し、それ以外は相互フォローと 1 日 10 件の上限を確認します。
+- `mugi_runtime/misskey_api.py` は、`users/relation` と `notes/reactions/create`（👀 ACK）を Bot トークンで呼びます。
+- `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。
+- `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
+- `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーへの確認とランタイムの自動 commit に置き換えています。
+- `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。
+- `mugi_runtime/store.py` はジョブキューと日次カウンタを SQLite に置きます。
+
+### セッションを毎回新しくする理由
+
+DSH 0.3.0-rc.2 では、`--session-id` で保存済みセッションを再開すると `flush on a closed handle` が発生しました。そのため、`MUGI_SESSION_MODE` の既定を `fresh` にしています。会話の文脈は `mugi-memory` とプロンプトで渡すので、Bot の記憶はセッションの再開に依存しません。
+
+### Cloudflare Worker をなくした理由
+
+常時起動しているマシンがあるため、Webhook をそこで直接受ける方が構成を減らせます。Worker が行っていた処理のうち、secret の検証・相互フォローと日次上限・👀 ACK は receiver に移植しました。reaction の streaming だけは移植していません。Misskey は reaction を Webhook で送らないため、6 時間ごとの通知チェックで `i/notifications` から回収します。
+
+## 再現手順
+
+### 1. 前提
+
+- Node.js 26 と pnpm
+- DSH 0.3.0-rc.2
+- Python 3.12 以上
+- git、Cloudflare Tunnel または Tailscale Funnel
+- Misskey の Bot トークン、Fireworks API キー（別のプロバイダでも可）
+- `mugi-misskey` と `mugi-memory` の clone
+
+`mugi-memory` は Bot の作業場所として使います。`mugi-misskey` はコードと手順のリポジトリです。
+
+### 2. DSH のプロファイルを作る
+
+`DSH_HOME` を `~/.local/share/mugi/dsh-home` にします。
+
+```sh
+export DSH_HOME="$HOME/.local/share/mugi/dsh-home"
+dsh --profile mugi --from-default-profile headless --dump-config >/dev/null
+```
+
+`profiles/mugi/cordis.patch.yml` に、モデル、プロバイダ、人格、無効にするコマンドを設定します。雛形は `runtime/dsh/mugi-profile.patch.example.yml` にあります。API キーは `FIREWORKS_API_KEY` などの環境変数名だけを書き、値は書きません。
+
+管理画面用に `web` プロファイルも作ります。雛形は `runtime/dsh/web-profile.patch.example.yml` にあります。`publicUrl` と `trustedHosts` は実際に公開するホスト名に合わせてください。
+
+### 3. 環境ファイルを置く
+
+`~/.config/mugi/` に次のファイルを 600 で置きます。
+
+| ファイル | キー |
+| --- | --- |
+| `dsh.env` | `FIREWORKS_API_KEY` |
+| `misskey.env` | `MISSKEY_HOST`、`MISSKEY_TOKEN`、`BOT_USERNAME`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` |
+| `runtime.env` | `MUGI_HOOK_SECRET` |
+| `gate.env` | `MUGI_PRIVILEGED_USERS`、`MUGI_RATE_LIMIT_EXEMPT_USERS` |
+
+`gate.env` の 2 つの値は JSON です。形式は次のとおりです（値はダミーです）。
+
+```sh
+MUGI_PRIVILEGED_USERS={"owner-id":null,"delegated-id":"delegated.example"}
+MUGI_RATE_LIMIT_EXEMPT_USERS={"exempt-id":"exempt.example"}
+```
+
+`MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。
+
+### 4. ランタイムを配置する
+
+`runtime/` を `~/mugi/runtime` にコピーします。
+
+```sh
+cd ~/mugi/runtime
+python3 -m unittest discover -s tests
+```
+
+`systemd/` のユニットを `~/.config/systemd/user/` にコピーし、次のサービスとタイマーを有効にします。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now mugi-receiver.service mugi-worker.service mugi-dsh-web.service
+systemctl --user enable --now mugi-notify.timer mugi-wander.timer
+```
+
+### 5. Webhook を公開する
+
+Cloudflare Tunnel を使う場合は、トンネルの ingress に `hook.example.com` の `/mugi` パスを `http://127.0.0.1:8787` へ向けるルールを追加します。Tailscale Funnel を使う場合は、`tailscale funnel --bg --set-path /mugi 8787` で同じパスを公開します。
+
+Misskey の Webhook には次の値を設定します。
+
+- URL: `https://hook.example.com/mugi/webhook`
+- シークレット: `MUGI_HOOK_SECRET`
+- イベント: `mention`、`reply`、`renote`、`followed`、`reaction`
+
+`i/webhooks/test` はダミーユーザーを使うため、相互フォロー確認で 503 になることがあります。実ユーザーの mention で確認してください。
+
+### 6. 通知の開始位置を決める
+
+`files/misskey-social/state.json` の `since` を開始時点の通知 ID に進めます。古い通知を再処理しない場合は開始直前の最新通知 ID、処理したい通知がある場合はその手前の ID を使います。
+
+### 7. 管理画面を公開する
+
+DSH の `web` プロファイルを Tailscale Funnel のルートから公開します。
+
+```sh
+tailscale funnel --bg --set-path / 3080
+```
+
+ログイン用の token 付き URL は、サービスのログに出ます。
+
+```sh
+journalctl --user -u mugi-dsh-web.service -n 20 --no-pager | grep 'dsh web:'
+```
+
+token はサービスを再起動すると変わります。
+
+## バックアップ
+
+- `mugi-misskey` は、ランタイムのコード、systemd ユニット、DSH のプロファイル例、この手順書のバックアップです。
+- `mugi-memory` は、Bot の記憶のバックアップです。worker が実行のたびに commit / push します。
+- 実際のホスト名、ユーザー ID、トークンはリポジトリに置かず、環境ファイルと非公開のメモリに置きます。
+
+## 制約
+
+- reaction は Webhook で届かないため、6 時間ごとの通知チェックまで遅れます。
+- 結果が不明な失敗は自動再試行しません。6 時間ごとの通知チェックで取りこぼしを拾います。
+- worker は 1 プロセスで、キューを直列に処理します。
+- DSH のセッションを再開する機能には依存しません。
+
+## 参考
+
+- [Devin 時代のセットアップ](setup-with-devin.md)
+- [Automation のプロンプトと preflight](../automations/README.md)
+- [ランタイムの README](../runtime/README.md)
