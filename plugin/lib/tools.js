@@ -122,7 +122,7 @@ export function buildMugiTools({ defineTool, client }) {
   const react = defineTool({
     name: 'mugi_react',
     description:
-      "Add a reaction to a note. Replaces the runtime's 👀 ACK unless keep_ack=true. Refuses unknown, sensitive, recently used or cooldown-blocked reactions unless force=true; records the reaction in ledger.json.",
+      "Add a reaction to a note. Replaces the runtime's 👀 ACK unless keep_ack=true. Refuses unknown, sensitive or role-restricted emoji; refuses recently used or cooldown-blocked reactions unless force=true. Records the reaction in ledger.json.",
     parameters: {
       note_id: { type: 'string', required: true, description: 'Note ID to react to.' },
       reaction: {
