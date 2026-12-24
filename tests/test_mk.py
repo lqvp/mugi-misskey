@@ -1,7 +1,6 @@
 import importlib.util
 import io
 import json
-import os
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -9,21 +8,6 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("mk", pathlib.Path(__file__).parent.parent / "harness" / "mk.py")
 mk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mk)
-
-
-_OLD_WRITE_SCOPE = os.environ.get("MISSKEY_WRITE_SCOPE")
-
-
-def setUpModule():
-    # Existing command-flow tests are offline and explicitly grant test-only scopes.
-    os.environ["MISSKEY_WRITE_SCOPE"] = "post,reply,renote,delete,react,unreact,ack,follow,unfollow,profile,upload"
-
-
-def tearDownModule():
-    if _OLD_WRITE_SCOPE is None:
-        os.environ.pop("MISSKEY_WRITE_SCOPE", None)
-    else:
-        os.environ["MISSKEY_WRITE_SCOPE"] = _OLD_WRITE_SCOPE
 
 
 class WithMention(unittest.TestCase):
@@ -83,7 +67,7 @@ class IsNsfw(unittest.TestCase):
 class Token(unittest.TestCase):
     def test_missing_token_exits(self):
         env = mk.os.environ
-        saved = {k: env.pop(k) for k in ("MISSKEY_TOKEN",) if k in env}
+        saved = {k: env.pop(k) for k in ("MISSKEY_MUGI_TOKEN", "MISSKEY_TOKEN") if k in env}
         try:
             with self.assertRaises(SystemExit):
                 mk.token()
@@ -179,7 +163,7 @@ class SocialGuards(unittest.TestCase):
     def test_reply_tracks_pending_replies_for_non_owner(self):
         lg = {"replied": [], "reactions": [], "pending_replies": []}
 
-        def fake_api(endpoint, params=None, auth=True, **kwargs):
+        def fake_api(endpoint, params=None, auth=True):
             if endpoint == "notes/show":
                 return {"user": {"id": "user-1", "username": "alice", "host": None}}
             if endpoint == "users/relation":
@@ -216,7 +200,7 @@ class SocialGuards(unittest.TestCase):
             ],
         }
 
-        def fake_api(endpoint, params=None, auth=True, **kwargs):
+        def fake_api(endpoint, params=None, auth=True):
             self.assertEqual(endpoint, "notes/show")
             nid = params["noteId"]
             if nid == "n-resp":
@@ -325,35 +309,33 @@ class SocialGuards(unittest.TestCase):
             ])
             self.assertEqual(json.loads(stdout.getvalue()), expected)
 
-    def test_react_keeps_existing_ack_unless_replace_ack(self):
+    def test_react_replaces_existing_ack_unless_keep_ack(self):
         note_multi = {"user": {"id": "u1", "host": None}, "myReactions": ["👀"]}
         note_single = {"user": {"id": "u1", "host": None}, "myReaction": "👀"}
         empty_lg = {"replied": [], "reactions": [], "pending_replies": []}
 
-        for label, note_obj, reaction, extra_args, expect_delete in (
-            ("default keeps ack", note_multi, "👍", [], False),
-            ("compat keep-ack keeps ack", note_multi, "👍", ["--keep-ack"], False),
-            ("explicit replace removes ack", note_multi, "👍", ["--replace-ack"], True),
-            ("explicit replace removes single ack", note_single, "👍", ["--replace-ack"], True),
-            ("replace does not delete when reacting with ack", note_multi, "👀", ["--replace-ack"], False),
+        for label, note_obj, extra_args, expect_delete in (
+            ("multi-reaction removes ack", note_multi, [], True),
+            ("single-reaction removes ack", note_single, [], True),
+            ("keep-ack preserves ack", note_multi, ["--keep-ack"], False),
         ):
             with self.subTest(label=label):
                 calls = []
 
-                def fake_api(endpoint, params=None, auth=True, **kwargs):
+                def fake_api(endpoint, params=None, auth=True):
                     calls.append((endpoint, params))
                     return note_obj if endpoint == "notes/show" else None
 
                 with patch.object(mk, "api", side_effect=fake_api), \
                      patch.object(mk, "ledger", return_value=dict(empty_lg)), \
                      patch.object(mk, "_save"), \
-                     patch("sys.argv", ["mk.py", "react", "note-1", reaction, *extra_args]), \
+                     patch("sys.argv", ["mk.py", "react", "note-1", "👍", *extra_args]), \
                      patch("sys.stdout", new_callable=io.StringIO):
                     mk.main()
                 expected = [("notes/show", {"noteId": "note-1"})]
                 if expect_delete:
                     expected.append(("notes/reactions/delete", {"noteId": "note-1", "reaction": "👀"}))
-                expected.append(("notes/reactions/create", {"noteId": "note-1", "reaction": reaction}))
+                expected.append(("notes/reactions/create", {"noteId": "note-1", "reaction": "👍"}))
                 self.assertEqual(calls, expected)
 
     def test_unreact_deletes_reaction_with_or_without_emoji(self):
@@ -422,17 +404,29 @@ class Robustness(unittest.TestCase):
 
 
 
-    def test_network_errors_are_not_retried_for_read_or_write(self):
-        with patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("temporary")) as open_:
-            with self.assertRaises(mk.ApiError):
-                mk.api("notes/show", {"noteId": "n"}, auth=False)
-        self.assertEqual(open_.call_count, 1)
+    def test_network_errors_are_retried_only_for_read_endpoints(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
+             patch.object(mk.time, "sleep"):
+            self.assertEqual(mk.api("notes/show", {"noteId": "n"}, auth=False), {})
+        self.assertEqual(open_.call_count, 2)
 
         with patch.object(mk, "token", return_value="token"), \
-             patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("ambiguous write")) as open_:
+             patch.object(mk.urllib.request, "urlopen", side_effect=mk.urllib.error.URLError("lost after create")) as open_, \
+             patch.object(mk.time, "sleep") as sleep:
             with self.assertRaises(mk.ApiError):
-                mk.api("notes/create", {"text": "offline test"}, write_scope="post")
+                mk.api("notes/create", {"text": "hello"})
         self.assertEqual(open_.call_count, 1)
+        sleep.assert_not_called()
 
     def test_http_error_preserves_status_and_misskey_error_code(self):
         body = json.dumps({"error": {"code": "NO_SUCH_NOTE", "message": "No such note."}}).encode()
@@ -440,9 +434,28 @@ class Robustness(unittest.TestCase):
         req = mk.urllib.request.Request("https://misskey.example.com/api/notes/show", data=b"{}")
         with patch.object(mk.urllib.request, "urlopen", side_effect=err):
             with self.assertRaises(mk.ApiError) as raised:
-                mk._send(req)
+                mk._send(req, retries=1)
         self.assertEqual(raised.exception.status, 400)
         self.assertEqual(raised.exception.error_code, "NO_SUCH_NOTE")
+
+    def test_network_errors_are_retried(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        req = mk.urllib.request.Request("https://misskey.example.com/api/x", data=b"{}")
+        with patch.object(mk.urllib.request, "urlopen", side_effect=[mk.urllib.error.URLError("temporary"), Response()]) as open_, \
+             patch.object(mk.time, "sleep") as sleep:
+            self.assertEqual(mk._send(req, retry_network=True), {})
+        self.assertEqual(open_.call_count, 2)
+        sleep.assert_called_once_with(2)
+
 
 if __name__ == "__main__":
     unittest.main()
