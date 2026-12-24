@@ -27,6 +27,19 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Never follow back without the owner's explicit approval", prompt)
         self.assertNotIn("MISSKEY_TOKEN=", prompt)
 
+    def test_webhook_prompt_rechecks_followups_before_reply(self):
+        prompt = prompts.build(
+            "webhook",
+            {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("Before posting any reply", prompt)
+        self.assertIn("notes/children", prompt)
+        self.assertIn("one reply per thread", prompt)
+        self.assertIn("already handled", prompt)
+        self.assertIn("subagent", prompt)
+        self.assertIn("subagent_fork", prompt)
+
     def test_wander_prompt_contains_limits(self):
         prompt = prompts.build(
             "wander",

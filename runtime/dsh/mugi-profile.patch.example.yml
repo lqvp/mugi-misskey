@@ -2,7 +2,7 @@
   config:
     provider: fireworks-1214
     model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
-    reasoningEffort: max
+    reasoningEffort: medium
 - id: llm-pi-ai
   config:
     providers:

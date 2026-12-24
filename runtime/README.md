@@ -42,6 +42,14 @@ Misskey
 
 `dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
 
+## 追いリプのまとめ
+
+webhook のプロンプトは返信直前に `mk.py --raw notifs -n 30` とトリガーノートのスレッド（`mk.py --raw api notes/children '{"noteId": "..."}'`）を再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。
+
+## モデル設定
+
+`mugi` プロファイルの `agent-default-model.reasoningEffort` は `medium` です。Fireworks のこのモデルは `off` / `low` / `medium` / `high` / `max` に対応しています。日常の返信には `medium`、複雑な調査には `high` が目安です。`max` は Bot の定型返信には過剰なので使いません。
+
 ## 部品
 
 | ファイル | 役割 |
