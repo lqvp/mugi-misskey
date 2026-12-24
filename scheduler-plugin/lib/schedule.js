@@ -51,5 +51,12 @@ export function dueCommands(date = new Date(), lastFired = {}) {
   ) {
     due.push({ command: 'memory-organize', key });
   }
+  if (
+    parts.hour === '03'
+    && parts.minute === '00'
+    && lastFired.prune !== key
+  ) {
+    due.push({ command: 'prune', key });
+  }
   return due;
 }

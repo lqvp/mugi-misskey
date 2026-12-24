@@ -7,6 +7,10 @@ enqueue commands from the long-lived DSH Web process.
   6-hour slot and skips duplicate slots.
 - `wander` runs every hour at minute 0 JST. The Python runtime applies the
   configured hours and random preflight.
+- `prune` runs every day at 03:00 JST. It removes old queue rows, fixed-reply
+  claims, rate-limit counters, and maintenance reports.
+- `self-improve` runs every day at 04:00 JST and `memory-organize` runs every
+  day at 03:30 JST. Both are maintenance lanes that open PRs.
 - The plugin calls `python3 -m mugi_runtime.cli notify` and
   `python3 -m mugi_runtime.cli wander` with `PYTHONPATH` set to the runtime
   directory. It does not handle webhooks, the job queue, or memory sync.
