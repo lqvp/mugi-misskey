@@ -146,3 +146,39 @@
         model: sarashina3.2v-nano-thinking
       - provider: fireworks-1214
         model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+
+- id: dsh-rustxng
+  config:
+    enabled: true
+    timeoutMs: 20000
+    defaultLimit: 12
+    language: ""
+    timeRange: ""
+    safeSearch: -1
+    categories: []
+    exposeTools: true
+    webSearch:
+      enabled: true
+      autoSelect: true
+    webFetch:
+      enabled: false
+      autoSelect: false
+    autoStart:
+      binaryPath: ""
+      download: false
+      enabled: false
+      idleMinutes: 60
+    debug: false
+    baseUrl: http://rustxng.example.com:29483
+- id: web
+  config:
+    searchProvider: rustxng
+    fetchProvider: http
+- insert:
+    - id: browser-use
+      name: '@deepseek-ai/dsh-browser-use'
+    - id: browser-use-playwright-mcp
+      name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'
+      config:
+        mode: launch
+        headless: true

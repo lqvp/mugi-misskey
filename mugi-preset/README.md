@@ -28,6 +28,12 @@ Use the preset in the `~/mugi/mugi-memory` workspace. The persona reads
 `files/misskey-social/PLAYBOOK.md` and `MEMORY.md` from that workspace.
 
 The preset includes the standard agent tools. The `mugi_*` tools come from the
-Host-level `mugi-dsh-plugin` and are therefore available to other Web sessions
-in this owner-only profile too. The preset does not include the browser-use
-plugins or the RustXNG web provider; add those to the web profile if needed.
+Host-level `mugi-dsh-plugin`, and the browser-use plugins and RustXNG web search
+are installed in the Web profile, so they are available to the preset too. They
+are therefore available to other Web sessions in this owner-only profile as
+well.
+
+The base mugi voice is the same for every reader. If a user asks for a different
+speaking style, the agent stores that preference in
+`files/misskey-social/users/<user.id>.md` in the memory workspace and applies it
+only to that user.

@@ -58,6 +58,8 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 `mugi` プロファイルに `dsh-rustxng` を入れると、内蔵の `web_search` が RustXNG を使います。`package.json` の `dependencies` に `github:kgmkm/dsh-rustxng`、`dsh.profile.bundles` に `dsh-rustxng` を追加し、`cordis.patch.yml` に `dsh-rustxng` と `web` の設定を書きます。雛形は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`baseUrl` は自分の RustXNG の URL にします。
 
+`web` プロファイルにも同じ `dsh-rustxng` と `web` 設定を入れています。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
+
 `dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
 
 ## 追いリプのまとめ
@@ -117,7 +119,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 
 ## むぎ専用エージェントプリセット
 
-`mugi-preset/` は、DSH の `web` プロファイルで選べる「むぎ」エージェントプリセットのバンドルです。ペルソナ、`mugi_*` ツール、標準のエージェントツールをまとめています。インストールは次のとおりです。
+`mugi-preset/` は、DSH の `web` プロファイルで選べる「むぎ」エージェントプリセットのバンドルです。ペルソナと標準のエージェントツールを含みます。`mugi_*` ツールは Host プラグインの `mugi-dsh-plugin` が提供します。インストールは次のとおりです。
 
 ```sh
 DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-misskey/plugin
@@ -128,7 +130,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `web` プロファイルの `cordis.patch.yml` に Sarashina プロバイダと `subagent-model-selection-settings` も追加します。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツールは Host プラグインの担当です。ブラウザツールと RustXNG は含みません。必要なら `web` プロファイルに追加します。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
+プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツール、ブラウザツール、RustXNG 検索は Web プロファイルの Host 側の担当です。ブラウザと RustXNG の設定例は `runtime/dsh/web-profile.patch.example.yml` にあります。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
 
 ## モデル設定
 
@@ -136,7 +138,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 ## ブラウザ
 
-`mugi` プロファイルには DSH の実験的プラグイン `@deepseek-ai/dsh-browser-use` と `@deepseek-ai/dsh-experimental-browser-use-playwright-mcp` を入れています。Playwright MCP の `mcp__playwright-mcp__*` ツールで Chromium を操作します。プロファイル例は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。
+`mugi` プロファイルには DSH の実験的プラグイン `@deepseek-ai/dsh-browser-use` と `@deepseek-ai/dsh-experimental-browser-use-playwright-mcp` を入れています。Playwright MCP の `mcp__playwright-mcp__*` ツールで Chromium を操作します。プロファイル例は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`web` プロファイルにも同じブラウザプラグインを入れています。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
 Chromium は Playwright で用意します。例: `cd <profile> && node node_modules/playwright/cli.js install chromium`。ページのスナップショットは `.playwright-mcp/` に出力されるので、`mugi-memory` の `.gitignore` で除外しています。ブラウザの利用ルールは `mugi-memory` の `files/misskey-social/PLAYBOOK.md` の「ブラウザ」と、実行プロンプトのブラウザ規則にあります。
 
@@ -148,9 +150,13 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
-Sarashina には読者と文体（オーナーには敬語なしのくだけた口調、他の相手には丁寧で温かい口調）と、むぎの今の気持ちを伝えます。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
+Sarashina には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
 
 `mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
+
+## ユーザー専用メモリ
+
+ユーザー本人から話し方の希望を聞いたときは、`files/misskey-social/users/<user.id>.md` に acct、host、希望する話し方を保存します。返信時はそのユーザーのファイルだけを読み、Sarashina に例外として渡します。基本の話し方は全員同じで、第三者が別のユーザーの希望を変更することはできません。形式は `social/users/README.md` にあります。
 
 ## 部品
 
