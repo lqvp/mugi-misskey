@@ -141,6 +141,7 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 | `systemd/` | receiver・worker・定期実行のユーザーユニット |
 | `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng` の例 |
 | `../plugin/` | Misskey 操作を提供する DSH プラグイン（`mugi_*` ツール） |
+| `../scheduler-plugin/` | 通知・巡回のスケジュールを DSH Web ホストから実行するプラグイン |
 
 ## 前提
 
@@ -170,9 +171,12 @@ python3 -m unittest discover -s tests
 mkdir -p ~/.config/systemd/user
 cp systemd/*.service systemd/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
+DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-misskey/scheduler-plugin
 systemctl --user enable --now mugi-receiver.service mugi-worker.service mugi-dsh-web.service
-systemctl --user enable --now mugi-notify.timer mugi-wander.timer
+systemctl --user disable --now mugi-notify.timer mugi-wander.timer
 ```
+
+通知・巡回のスケジュールは `web` プロファイルの `mugi-scheduler-plugin` が実行します。`mugi-notify.timer` と `mugi-wander.timer` はフォールバックとして残し、通常は無効にします。既存の環境でプラグインを追加したときの再読み込みは `systemctl --user restart mugi-dsh-web.service` です。
 
 受信テスト（別端末）は次のとおりです。
 
