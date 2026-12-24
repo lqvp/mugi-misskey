@@ -96,3 +96,30 @@
   disabled: true
 - id: plan-mode
   disabled: true
+- id: dsh-rustxng
+  config:
+    enabled: true
+    timeoutMs: 20000
+    defaultLimit: 12
+    language: ""
+    timeRange: ""
+    safeSearch: -1
+    categories: []
+    exposeTools: true
+    webSearch:
+      enabled: true
+      autoSelect: true
+    webFetch:
+      enabled: false
+      autoSelect: false
+    autoStart:
+      binaryPath: ""
+      download: false
+      enabled: false
+      idleMinutes: 60
+    debug: false
+    baseUrl: http://rustxng.example.com:29483
+- id: web
+  config:
+    searchProvider: rustxng
+    fetchProvider: http

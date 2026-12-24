@@ -33,7 +33,14 @@ Misskey
 
 定期実行: systemd timer → mugi-schedule → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
+検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
 ```
+
+## 検索（RustXNG）
+
+`mugi` プロファイルに `dsh-rustxng` を入れると、内蔵の `web_search` が RustXNG を使います。`package.json` の `dependencies` に `github:kgmkm/dsh-rustxng`、`dsh.profile.bundles` に `dsh-rustxng` を追加し、`cordis.patch.yml` に `dsh-rustxng` と `web` の設定を書きます。雛形は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`baseUrl` は自分の RustXNG の URL にします。
+
+`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
 
 ## 部品
 
@@ -47,15 +54,16 @@ Misskey
 | `mugi_runtime/preflight.py` | Devin 時代の preflight スクリプトを同じ環境変数契約で実行する |
 | `mugi_runtime/prompts.py` | Automation のプロンプトを DSH 用に読み替えたもの |
 | `mugi_runtime/dsh_runner.py` | `dsh --profile mugi --json` の起動 |
-| `mugi_runtime/sync.py` | `mugi-memory` の commit と push |
+| `mugi_runtime/sync.py` | `mugi-memory` の memory と private 設定を commit / push |
 | `mugi_runtime/store.py` | SQLite のジョブキューと日次カウンタ |
 | `preflight/` | 公開リポジトリの preflight スクリプト（`BOT_USERNAME` は環境変数） |
 | `systemd/` | receiver・worker・定期実行のユーザーユニット |
-| `dsh/` | DSH の `mugi` / `web` プロファイルの雛形 |
+| `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng` の例 |
 
 ## 前提
 
 - `~/mugi/mugi-memory` に `mugi-memory` を clone してあること
+- `mugi-memory` は非公開リポジトリで、`private/` に env と DSH の機密情報を保存すること
 - `~/mugi/mugi-misskey` に `mugi-misskey` を clone してあること
 - DSH の `mugi` プロファイルが `~/.local/share/mugi/dsh-home` にあること
 - mugi 用の `DSH_HOME` に `web` プロファイルがあり、Fireworks プロバイダと `webserver` が設定されていること
@@ -115,6 +123,10 @@ Webhook 用のホストでは `/mugi` パスだけを使います。Tailscale Fu
 - Funnel の設定: `/` → `127.0.0.1:3080`、`/mugi` → `127.0.0.1:8787`
 
 token はサービスを再起動すると変わります。ブラウザで token 付き URL を開くと cookie が設定され、管理画面に入れます。`web` プロファイルには mugi と同じ Fireworks プロバイダと `agent-default-model` を設定済みです。mugi の headless セッションは同じ `DSH_HOME` にあります。
+
+## 機密情報の同期
+
+worker は `~/.config/mugi/*.env`、`DSH_HOME/.credentials.yaml`、`DSH_HOME/profiles/*/` の設定ファイルを `mugi-memory/private/` にコピーし、memory と同じ commit / push に含めます。`mugi-memory` は非公開リポジトリです。実値は `mugi-misskey` には置きません。
 
 ## 切り替え
 
