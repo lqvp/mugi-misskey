@@ -1,0 +1,123 @@
+/**
+ * mugi stream plugin — receive Misskey notifications from the long-lived DSH
+ * Web host and enqueue them into the existing mugi runtime queue.
+ */
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { createStatusWriter, createStream } from './lib/stream.js';
+
+export const name = 'mugi-stream-plugin';
+
+const DEFAULT_RUNTIME_DIR = process.env.MUGI_RUNTIME_DIR
+  ?? path.join(process.env.HOME ?? '/home/m', 'mugi', 'runtime');
+const DEFAULT_PYTHON = process.env.MUGI_PYTHON ?? '/usr/bin/python3';
+const DEFAULT_STATE_DIR = process.env.MUGI_STATE_DIR
+  ?? path.join(process.env.HOME ?? '/home/m', '.local/state/mugi');
+const DEFAULT_STATUS_PATH = process.env.MUGI_STREAM_STATUS_PATH
+  ?? path.join(DEFAULT_STATE_DIR, 'stream_status.json');
+
+export function enqueueViaCli(payload, options = {}) {
+  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const python = options.python ?? DEFAULT_PYTHON;
+  const timeoutMs = options.timeoutMs ?? 30000;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(
+      python,
+      ['-m', 'mugi_runtime.cli', 'enqueue-event'],
+      {
+        cwd: runtimeDir,
+        env: { ...process.env, PYTHONPATH: runtimeDir },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+      finish(reject, new Error('enqueue-event timed out'));
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => finish(reject, error));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        const detail = stderr ? `: ${String(stderr).trim()}` : '';
+        finish(reject, new Error(`enqueue-event exited with ${code}${detail}`));
+        return;
+      }
+      try {
+        finish(resolve, JSON.parse(stdout.trim() || '{}'));
+      } catch (error) {
+        finish(reject, new Error(`enqueue-event returned invalid JSON: ${error.message}`));
+      }
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
+export function createStreamPlugin(ctx, options = {}) {
+  const logger = options.logger ?? ctx.logger ?? console;
+  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const python = options.python ?? DEFAULT_PYTHON;
+  const host = options.host ?? process.env.MISSKEY_HOST;
+  const token = options.token ?? process.env.MISSKEY_TOKEN;
+  const status = options.status ?? createStatusWriter({
+    path: options.statusPath ?? DEFAULT_STATUS_PATH,
+    intervalMs: options.statusIntervalMs ?? 30000,
+  });
+  const enqueue = options.enqueue ?? ((payload) => enqueueViaCli(payload, {
+    runtimeDir,
+    python,
+    timeoutMs: options.enqueueTimeoutMs,
+  }));
+  const stream = options.stream ?? createStream({
+    host,
+    token,
+    enqueue,
+    logger,
+    onStatus: (update) => status.onStatus(update),
+    ...(options.streamOptions ?? {}),
+  });
+  return {
+    stream,
+    status,
+    start() {
+      status.start();
+      stream.start();
+    },
+    stop() {
+      stream.stop();
+      status.stop();
+    },
+  };
+}
+
+export function apply(ctx, config = {}) {
+  const live = typeof config?.get === 'function' ? config.get() : (config ?? {});
+  if (live.enabled === false) {
+    console.log('mugi-stream: disabled');
+    return;
+  }
+  const plugin = createStreamPlugin(ctx, live);
+  console.log('mugi-stream: plugin loaded');
+  return ctx.effect(() => {
+    plugin.start();
+    return () => plugin.stop();
+  });
+}

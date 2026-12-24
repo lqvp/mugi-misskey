@@ -2,12 +2,18 @@
 
 2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。`mugi-memory`（Bot の記憶）と `mugi-misskey` の preflight・`PLAYBOOK.md` はそのまま使い、実行主体を DSH の headless エージェントに移しています。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行います。Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
 
-Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。
+Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。同じマシンの DSH Web ホストでは `stream-plugin` が Misskey の WebSocket ストリーミングも受信し、Webhook と並行して既存のキューへ投入します。
 
 ## 構成
 
 ```
 Misskey
+ ├─ WebSocket streaming（main / notification）──► stream-plugin（DSH Web ホスト）
+ │        │
+ │        ▼
+ │  mugi_runtime.cli enqueue-event
+ │        │
+ │        ▼
  ├─ Webhook（mention / reply / renote / followed）
  │        │
  │        ▼
@@ -33,9 +39,10 @@ Misskey
  │    Misskey API
  │
  └─ reaction（Webhook では来ない）
-          └─ 6 時間ごとの通知チェックで i/notifications から回収
+          ├─ stream-plugin が streaming で即時処理
+          └─ 切断中は 6 時間ごとの通知チェックで i/notifications から補完
 
-定期実行: systemd timer → mugi-schedule → 同じ SQLite キュー
+定期実行: scheduler-plugin → mugi_runtime.cli → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
 ブラウザ: mugi プロファイル → Playwright MCP → Chromium
 検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
@@ -53,12 +60,13 @@ Misskey
 | Devin Inbox でのフォロー返し承認 | オーナー宛ての確認メンション。オーナーまたは全権限委任ユーザーが同じスレッドで承認 |
 | `memory_sync` | worker の `git add`・`commit`・`push` |
 | Cloudflare Worker のリレー | Misskey の Webhook を Cloudflare Tunnel で直接受ける |
-| Durable Object の reaction streaming | 移植せず、6 時間ごとの通知チェックで回収 |
+| Durable Object の reaction streaming | `stream-plugin` で受信し、切断中は通知チェックで回収 |
 | Preflight スクリプト | `runtime/preflight/` にコピーし、`BOT_USERNAME` を環境変数にした |
 
 ## 実装の要点
 
 - `mugi_runtime/receiver.py` は Misskey の Webhook を直接受け、`X-Misskey-Hook-Secret`、`server`、イベント種別を確認します。
+- `mugi_runtime/events.py` は Webhook と streaming で共通の preflight・gate・dedupe・enqueue を行います。`python3 -m mugi_runtime.cli enqueue-event` は stdin の 1 イベントを同じ経路でキューへ入れます。
 - `mugi_runtime/gate.py` は、Devin 時代の Worker が行っていたメンション・返信・引用の受け付け条件を移植しました。オーナーと全権限委任ユーザーは無条件に通し、それ以外は相互フォローと 1 日 10 件の上限を確認します。
 - フォロー返しはオーナー宛ての確認メンションだけで確認し、オーナーまたは全権限委任ユーザーが同じスレッドで明示承認したら実行します。対象ユーザー本人の承認は使いません。
 - `mugi_runtime/misskey_api.py` は、`users/relation` と `notes/reactions/create`（👀 ACK）を Bot トークンで呼びます。
@@ -66,6 +74,7 @@ Misskey
 - `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
 - `mugi_runtime/notify_scan.py` は、`i/notifications` を `sinceId` / `untilId` で読み、スレッドごとの `notify-thread` ジョブと非スレッドの `notify` ジョブに分けます。保留バッチと `notify_retry.json` も管理します。
 - `scheduler-plugin/` は `web` プロファイルの常駐ホストで、毎時 :17 に `mugi_runtime.cli notify`、毎時 :00 に `mugi_runtime.cli wander` を実行します。systemd タイマーの代替です。
+- `stream-plugin/` は `web` プロファイルの常駐ホストで Misskey streaming の `main` チャンネルに接続し、`notification` を `mugi_runtime.cli enqueue-event` へ渡します。再接続、バックオフ、接続状態の `stream_status.json` 更新を行います。
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーまたは全権限委任ユーザーへの確認とランタイムの自動 commit に置き換えています。
 - `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。`thread` モードでは `--session-id` でセッションを再開します。
 - `mugi_runtime/preflight.py` は `notes/show` の `replyId` を根までたどり、Webhook の項目に `thread_root_id` を付けます。
@@ -133,7 +142,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 ### DSH プラグインのホットリロード
 
-`web` プロファイルは `@deepseek-ai/dsh-hmr` を有効にした構成です。`scheduler-plugin/` は `ctx.effect` でタイマーを登録しているため、プラグインのソースを保存すると `mugi-dsh-web` を再起動せずに新しい実装へ置き換わります。ソース監視を有効にするには、`web` プロファイルの `cordis.patch.yml` に次の設定を追加します。
+`web` プロファイルは `@deepseek-ai/dsh-hmr` を有効にした構成です。`scheduler-plugin/` は `ctx.effect` でタイマーを、`stream-plugin/` は同じく `ctx.effect` で WebSocket を登録しているため、プラグインのソースを保存すると `mugi-dsh-web` を再起動せずに新しい実装へ置き換わります。ソース監視を有効にするには、`web` プロファイルの `cordis.patch.yml` に次の設定を追加します。
 
 ```yaml
 - id: hmr
@@ -141,9 +150,10 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
   config:
     root:
       - /home/m/mugi/mugi-misskey/scheduler-plugin
+      - /home/m/mugi/mugi-misskey/stream-plugin
 ```
 
-`/home/m` は実際のホームディレクトリに置き換える対象です。設定自体の変更は一度 `mugi-dsh-web` を再起動して読み込む必要があります。以後の `scheduler-plugin/` の変更は保存すると自動で再読み込みされます。`mugi` プロファイル（headless）は HMR を無効にしているため、`mugi-worker` が読み込む Python コードやプロンプトの変更は worker の再起動が必要です。`mugi` プロファイルの `cordis.patch.yml` の変更は、次のジョブで起動する DSH が読み込みます。2026-12-24 に、`scheduler-plugin/index.js` のログ文字列を変更し、`mugi-dsh-web` を再起動せずに同じ PID で新しいログが出ることを確認しています。
+`/home/m` は実際のホームディレクトリに置き換える対象です。設定自体の変更は一度 `mugi-dsh-web` を再起動して読み込む必要があります。以後の `scheduler-plugin/` と `stream-plugin/` の変更は保存すると自動で再読み込みされます。`mugi` プロファイル（headless）は HMR を無効にしているため、`mugi-worker` が読み込む Python コードやプロンプトの変更は worker の再起動が必要です。`mugi` プロファイルの `cordis.patch.yml` の変更は、次のジョブで起動する DSH が読み込みます。2026-12-24 に、`scheduler-plugin/index.js` のログ文字列を変更し、`mugi-dsh-web` を再起動せずに同じ PID で新しいログが出ることを確認しています。
 
 ### むぎ専用エージェントプリセット
 
@@ -172,7 +182,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 ### Cloudflare Worker をなくした理由
 
-常時起動しているマシンがあるため、Webhook をそこで直接受ける方が構成を減らせます。Worker が行っていた処理のうち、secret の検証・相互フォローと日次上限は receiver に、👀 ACK と thread root 解決は worker に移植しました。reaction の streaming だけは移植していません。Misskey は reaction を Webhook で送らないため、6 時間ごとの通知チェックで `i/notifications` から回収します。
+常時起動しているマシンがあるため、Webhook をそこで直接受ける方が構成を減らせます。Worker が行っていた処理のうち、secret の検証・相互フォローと日次上限は receiver に、👀 ACK と thread root 解決は worker に移植しました。reaction は stream-plugin が streaming で受信し、切断中は 6 時間ごとの通知チェックで `i/notifications` から補完します。
 
 ### 検索（RustXNG）
 
@@ -211,7 +221,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 - `wander_check` は `run: true` と `suggested_mode`（social/explore/create/diary）、`curiosity_path`、`diary_path`、`sandbox_dir`、`soft_budget` を返します。`preflight.run_wander` にも `run` の補完を入れ、実スクリプトを通す回帰テストを追加しました。
 - ジョブは `priority` で `webhook` を最優先にします。`worker` は返信ジョブの完了を先に確定し、memory 同期の失敗は `sync_status` / `sync_error` に記録してアイドル時に再試行します。通知の再試行は `attempts` / `next_retry_at` / dead letter で管理します。
 - プラグインはトークン DLP、アップロード許可パス、返信の公開範囲クランプ、メンション上限、日次ノート上限、45 分クールダウン（自分の `👀` 例外）、祖先取得、未反応のソフト指標、ロックと 2 段階予約、コンパクト JSON、5xx リトライを実装しました。フォローは 1 日 2 人までの条件付き自律に変更しました。
-- `/health` に `worker_alive`、`oldest_queued_age_sec`、`last_wander_queued_at`、`retry_queue_len`、`dead_letter_len`、`last_sync_ok`、`sync_failed`、`wander_circuit_open` を追加しました。wander は連続失敗または日次ジョブ上限で自動停止し、webhook は止めません。
+- `/health` に `worker_alive`、`oldest_queued_age_sec`、`last_wander_queued_at`、`retry_queue_len`、`dead_letter_len`、`last_sync_ok`、`sync_failed`、`wander_circuit_open`、`stream_connected`、`stream_last_event_at`、`stream_last_error_at` を追加しました。stream-plugin は 30 秒ごとに status を更新し、2 分以上更新がない場合は切断扱いです。wander は連続失敗または日次ジョブ上限で自動停止し、webhook は止めません。
 - `mugi-memory` は `persona.md` を主軸に、`PLAYBOOK.md` を 39 行へスリム化し、`curiosity.md`、`diary/`、`sandbox/`、`_archive/` を整備しました。旧 `mk.py` / relay / automation / preflight は `_archive/` に退避し、`wander.json` は直近 200 件に切り詰めます。
 
 ## 再現手順
@@ -291,15 +301,16 @@ git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees
 ```sh
 cd ~/mugi/mugi-misskey
 DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ./scheduler-plugin
+DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ./stream-plugin
 cd ~/mugi/runtime
 systemctl --user daemon-reload
 systemctl --user enable --now mugi-receiver.service mugi-worker.service mugi-dsh-web.service
 systemctl --user disable --now mugi-notify.timer mugi-wander.timer
 ```
 
-通知・巡回のスケジュールは `web` プロファイルの `mugi-scheduler-plugin` が実行します。`mugi-notify.timer` と `mugi-wander.timer` はフォールバックとして残し、通常は無効にします。既存の環境でプラグインを追加したときの再読み込みは `systemctl --user restart mugi-dsh-web.service` です。
+通知・巡回のスケジュールは `web` プロファイルの `mugi-scheduler-plugin`、WebSocket 受信は `mugi-stream-plugin` が実行します。`mugi-notify.timer` と `mugi-wander.timer` はフォールバックとして残し、通常は無効にします。既存の環境でプラグインを追加したときの再読み込みは `systemctl --user restart mugi-dsh-web.service` です。
 
-### 5. Webhook を公開する
+### 5. Webhook を公開する（streaming と並行）
 
 Cloudflare Tunnel を使う場合は、トンネルの ingress に `hook.example.com` の `/mugi` パスを `http://127.0.0.1:8787` へ向けるルールを追加します。Tailscale Funnel を使う場合は、`tailscale funnel --bg --set-path /mugi 8787` で同じパスを公開します。
 
@@ -310,6 +321,8 @@ Misskey の Webhook には次の値を設定します。
 - イベント: `mention`、`reply`、`renote`、`followed`、`reaction`
 
 `i/webhooks/test` はダミーユーザーを使うため、相互フォロー確認で 503 になることがあります。実ユーザーの mention で確認してください。
+
+`stream-plugin` は `MISSKEY_HOST` と `MISSKEY_TOKEN` を使って `wss://{host}/streaming?i={token}` に接続します。Webhook と streaming の同じイベントは `webhook:<item>` の dedupe key で二重登録を防ぎます。並行運用が安定したあと、Cloudflare Tunnel の `/mugi` ingress、`MUGI_HOOK_SECRET`、`mugi-receiver.service` を停止する計画です。`/health` は receiver が提供しているため、停止前に stream-plugin か別の localhost サービスへ移します。
 
 ### 6. 通知の開始位置を決める
 
@@ -337,19 +350,21 @@ token はサービスを再起動すると変わります。
 - `mugi-memory` は、Bot の記憶と `private/` の機密情報のバックアップです。worker が実行のたびに commit / push します。
 - `private/env/` には `~/.config/mugi/*.env`、`private/dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。`mugi-misskey` には実値を置きません。
 
-## 今後の課題: Webhook 受信とスケジューラのプラグイン化
+## Webhook と streaming の並行運用
 
-現在の Webhook 受信とスケジューラは Python の `runtime/` にあります。これを DSH プラグインの常駐ホストへ移す案を検討しましたが、今回は見送りました。
+Webhook 受信と streaming 受信は、同じ preflight・gate・dedupe・SQLite キューを共有します。`stream-plugin` は Web ホストの常駐プラグインとして `main` チャンネルを購読し、Webhook が届かない `reaction` も `notification` から拾います。streaming は再送がないため、切断中のイベントは既存の `notify` ポーリングで補完します。
 
-- `@deepseek-ai/dsh-webhook` は新しい DSH セッションを作るための runtime で、既存セッションの再開には対応していません。返信ツリー単位でセッションを再開する現在の方式にはそのまま使えません。
-- 常駐ホストで `ctx.agents.create` / `resume` を使うには、Web Host のプロファイル、エージェントプリセット、権限プリセット、ワークスペースの設定が必要です。`mugi` の人格とツールをそのホストに載せるには、現在の headless `mugi` プロファイルとは別の構成になります。
-- receiver のゲート、preflight、SQLite キュー、日次上限、memory の commit / push、通知カーソルと再試行をプラグイン側へ移すと、Python ランタイムのテスト済みの処理を JavaScript で作り直すことになります。移行の利点に対してリスクと検証量が大きいです。
+`stream-plugin` を導入しても、worker、キュー、優先度、memory sync、メンテナンスレーンは Python の runtime に残します。これらを Web ホストのプラグインへ移すと、テスト済みの処理を JavaScript で作り直すことになり、Web ホストの再起動が Bot の実行全体に影響します。DSH の `ctx.sessionController` には `create` / `prompt` があるため、将来すべてをプラグインに寄せることは可能ですが、まずはイベント受信だけをプラグイン化し、webhook と並行運用して安定性を確認します。
 
-代替案として、`@deepseek-ai/dsh-webhook` をステートレスなイベント（例: GitHub のレビュー依頼）に使い、Misskey の返信ツリーは現在の `runtime/` と `mugi-dsh-plugin` の組み合わせを続けるのが現実的です。将来プラグイン化するなら、まず通知スケジューラだけをプラグインの `mugi_*` ツール経由で呼び出す小さな移行から始め、receiver とセッション管理は分けて検証するのが安全です。
+並行運用が安定したら、次の順で webhook を止めます。
+
+1. `stream_connected` と `stream_last_event_at` を監視し、通知の取りこぼしがないことを確認する
+2. Cloudflare Tunnel の `/mugi` ingress と `MUGI_HOOK_SECRET` を停止する
+3. `/health` の移設先を決めてから `mugi-receiver.service` を停止する
 
 ## 制約
 
-- reaction は Webhook で届かないため、6 時間ごとの通知チェックまで遅れます。
+- reaction は Webhook では届かないため、stream-plugin が接続しているときは streaming で処理し、切断中は 6 時間ごとの通知チェックまで遅れます。
 - 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - worker は 1 プロセスで、キューを直列に処理します。
 - Webhook のメンション・返信・引用と通知チェックの `notify-thread` は返信ツリー単位のセッションを使います。非スレッド通知、TL 巡回、フォローやリアクションの Webhook は単一の返信ツリーに結びつかないため、新しいセッションで実行します。

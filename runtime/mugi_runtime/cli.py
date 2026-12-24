@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import receiver, scheduler, worker
+from . import events, receiver, scheduler, worker
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -15,6 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("wander", help="run the wander preflight and enqueue a job")
     sub.add_parser("self-improve", help="enqueue the daily self-improvement job")
     sub.add_parser("memory-organize", help="enqueue the daily memory housekeeping job")
+    sub.add_parser("enqueue-event", help="enqueue one Misskey event from stdin")
     args = parser.parse_args(argv)
 
     if args.command == "receiver":
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
         scheduler.main_self_improve()
     elif args.command == "memory-organize":
         scheduler.main_memory_organize()
+    elif args.command == "enqueue-event":
+        return events.enqueue_from_stdin()
     else:  # pragma: no cover - argparse guarantees a known command
         parser.error(f"unknown command: {args.command}")
         return 2

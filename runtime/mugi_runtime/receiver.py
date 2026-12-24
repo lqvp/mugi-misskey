@@ -5,16 +5,13 @@ import hmac
 import json
 import logging
 import os
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from . import config, gate, health, preflight, store
+from . import config, events, health, store
 
 LOG = logging.getLogger("mugi_runtime.receiver")
 ACCEPTED_PATHS = {"/webhook", "/mugi/webhook"}
-HOOK_TYPES = {"mention", "reply", "renote", "quote", "followed", "reaction"}
-NOTE_TYPES = {"mention", "reply", "quote"}
 
 
 class MugiHTTPServer(ThreadingHTTPServer):
@@ -79,79 +76,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "json object required"})
             return
 
-        server = payload.get("server")
-        if not isinstance(server, str) or server.rstrip("/") != config.MISSKEY_HOST:
-            self._send_json(403, {"error": "unknown server"})
-            return
-        event_type = payload.get("type")
-        if event_type not in HOOK_TYPES:
-            self._send_json(400, {"error": "unsupported type"})
-            return
-
         try:
-            result = preflight.run_webhook(payload)
-        except preflight.PreflightError as exc:
-            LOG.error("preflight failed: %s", exc)
-            self._send_json(500, {"error": "preflight failed"})
+            result = events.accept_event(
+                self.server.job_store,
+                payload,
+                source="webhook",
+            )
+        except events.EventError as exc:
+            self._send_json(exc.status, {"error": exc.error})
             return
-
-        if result.get("run") is not True:
-            reason = result.get("reason")
-            self._send_json(200, {"accepted": True, "run": False, "reason": reason})
-            return
-
-        items = result.get("items")
-        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
-            LOG.error("preflight returned run=true without items")
-            self._send_json(500, {"error": "preflight returned no items"})
-            return
-
-        item = items[0]
-        item_type = item.get("type")
-        note_id = item.get("note_id")
-        actor_id = item.get("actor_id")
-        if item_type in NOTE_TYPES:
-            if (
-                not isinstance(note_id, str)
-                or not note_id
-                or not isinstance(actor_id, str)
-                or not actor_id
-            ):
-                self._send_json(200, {"accepted": True, "run": False, "reason": "invalid-note"})
-                return
-            try:
-                gate.check_note_hook(
-                    item,
-                    self.server.job_store,
-                    config.jst_now().date().isoformat(),
-                )
-            except gate.GateDrop as exc:
-                self._send_json(200, {"accepted": True, "run": False, "reason": str(exc)})
-                return
-            except gate.RelationCheckUnavailable as exc:
-                LOG.error("relation check failed: %s", exc)
-                self._send_json(503, {"error": "relation check unavailable"})
-                return
-
-        item_id = item.get("id")
-        if not isinstance(item_id, str) or not item_id:
-            item_id = result.get("run_id") or f"event:{time.time_ns()}"
-        dedupe_key = f"webhook:{item_id}"
-        job_payload = {
-            "items": items,
-            "run_id": result.get("run_id"),
-            "received_at": time.time(),
-        }
-        job_id, created = self.server.job_store.enqueue("webhook", dedupe_key, job_payload)
-        LOG.info(
-            "webhook accepted type=%s key=%s job=%s queued=%s",
-            item_type,
-            dedupe_key,
-            job_id,
-            created,
-        )
-
-        self._send_json(202 if created else 200, {"accepted": True, "duplicate": not created})
+        self._send_json(202 if result.get("queued") else 200, result)
 
 
 def main() -> None:
