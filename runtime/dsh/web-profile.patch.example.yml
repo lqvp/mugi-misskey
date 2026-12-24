@@ -80,3 +80,69 @@
   name: "@deepseek-ai/dsh-client-ui-settings-general"
   config:
     welcomeNoticeVersion: 2026-09-28.1
+- id: hmr
+  disabled: false
+  config:
+    root:
+      - /home/mugi/mugi-misskey/scheduler-plugin
+
+- insert:
+    - id: llm-pi-ai-sarashina
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: sarashina
+        displayName: Sarashina (SB Intuitions)
+        apiKeyEnv: SARASHINA_API_KEY
+        api: openai-completions
+        baseURL: https://api.sarashina.ai/v1
+        defaultContextWindow: 128000
+        defaultMaxTokens: 32768
+        compat:
+          maxTokensField: max_completion_tokens
+          supportsDeveloperRole: false
+          supportsStore: false
+          supportsStrictMode: false
+          supportsUsageInStreaming: true
+          supportsReasoningEffort: true
+          requiresReasoningContentOnAssistantMessages: true
+        models:
+          - id: sarashina3.2-mini-thinking
+            name: Sarashina 3.2 mini thinking
+            contextWindow: 131072
+            maxTokens: 32768
+            input:
+              - text
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: sarashina3-nano
+            name: Sarashina 3 nano
+            contextWindow: 131072
+            maxTokens: 8000
+            input:
+              - text
+            reasoningEfforts: false
+          - id: sarashina3.2v-nano-thinking
+            name: Sarashina 3.2v nano thinking
+            contextWindow: 32768
+            maxTokens: 32768
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+- id: subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: sarashina
+        model: sarashina3.2-mini-thinking
+      - provider: sarashina
+        model: sarashina3-nano
+      - provider: sarashina
+        model: sarashina3.2v-nano-thinking
+      - provider: fireworks-1214
+        model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast

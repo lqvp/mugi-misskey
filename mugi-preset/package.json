@@ -1,0 +1,22 @@
+{
+  "name": "mugi-preset",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Mugi agent preset for the DSH Web profile.",
+  "dependencies": {
+    "mugi-dsh-plugin": "link:../plugin"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0",
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

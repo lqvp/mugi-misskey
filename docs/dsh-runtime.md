@@ -103,7 +103,35 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 ### むぎ自身のハーネス編集
 
-`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できる立場です。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
+`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できる立場です。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-receiver` の再起動は、ランタイムの変更を反映する必要があるときにむぎ自身が `systemctl --user restart mugi-receiver.service` で行う対象です。`mugi-worker` は現在のジョブを終了させるため自分では再起動せず、オーナーに報告します。オーナーが明示的に指示したときは、`mugi-dsh-web` の再起動やプロファイル・設定の変更も認めます。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
+
+### DSH プラグインのホットリロード
+
+`web` プロファイルは `@deepseek-ai/dsh-hmr` を有効にした構成です。`scheduler-plugin/` は `ctx.effect` でタイマーを登録しているため、プラグインのソースを保存すると `mugi-dsh-web` を再起動せずに新しい実装へ置き換わります。ソース監視を有効にするには、`web` プロファイルの `cordis.patch.yml` に次の設定を追加します。
+
+```yaml
+- id: hmr
+  disabled: false
+  config:
+    root:
+      - /home/m/mugi/mugi-misskey/scheduler-plugin
+```
+
+`/home/m` は実際のホームディレクトリに置き換える対象です。設定自体の変更は一度 `mugi-dsh-web` を再起動して読み込む必要があります。以後の `scheduler-plugin/` の変更は保存すると自動で再読み込みされます。`mugi` プロファイル（headless）は HMR を無効にしているため、`mugi-worker` が読み込む Python コードやプロンプトの変更は worker の再起動が必要です。`mugi` プロファイルの `cordis.patch.yml` の変更は、次のジョブで起動する DSH が読み込みます。2026-12-24 に、`scheduler-plugin/index.js` のログ文字列を変更し、`mugi-dsh-web` を再起動せずに同じ PID で新しいログが出ることを確認しています。
+
+### むぎ専用エージェントプリセット
+
+`mugi-preset/` は、DSH の `web` プロファイルで選べる「むぎ」エージェントプリセットのバンドルです。ペルソナ、`mugi_*` ツール、標準のエージェントツールをまとめています。インストールは次のとおりです。
+
+```sh
+DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-misskey/mugi-preset
+```
+
+`mugi-preset` は `../plugin` の `mugi-dsh-plugin` に依存した構成です。Misskey ツールが動くように、`mugi-dsh-web.service` は `~/.config/mugi/misskey.env` も読み込みます。既存の環境では `systemctl --user daemon-reload` と `systemctl --user restart mugi-dsh-web.service` で反映します。Web のトークンが変わるため、再起動後は新しい URL を使ってください。
+
+`web` プロファイルの `cordis.patch.yml` に Sarashina プロバイダと `subagent-model-selection-settings` も追加します。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
+
+プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールと `mugi_*` ツールを含みますが、ブラウザツールと RustXNG は含みません。必要なら `web` プロファイルに追加します。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プリセットは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
 
 ### 通知チェックの分割
 
@@ -140,6 +168,8 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 ### 返答モデル
 
 むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのはテキストで最も性能の高い `sarashina3.2-mini-thinking`、`reasoning_effort` は対応上限の `high` です。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+
+Sarashina には読者と文体（オーナーには敬語なしのくだけた口調、他の相手には丁寧で温かい口調）と、むぎの今の気持ちを伝えます。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
 
 `mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 

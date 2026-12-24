@@ -8,6 +8,7 @@ Type=simple
 WorkingDirectory=%h
 Environment=DSH_HOME=%h/.local/share/mugi/dsh-home
 EnvironmentFile=%h/.config/mugi/dsh.env
+EnvironmentFile=%h/.config/mugi/misskey.env
 ExecStart=%h/.local/bin/dsh --profile web --no-open
 Restart=on-failure
 RestartSec=5
