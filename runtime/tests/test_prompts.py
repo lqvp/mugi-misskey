@@ -89,16 +89,41 @@ class PromptTests(unittest.TestCase):
         self.assertIn("do not update the files/misskey-social/state.json cursor", prompt)
         self.assertIn("root1", prompt)
 
-    def test_notify_prompt_owns_the_notification_cursor(self):
+    def test_notify_prompt_handles_only_preflight_items(self):
         prompt = prompts.build(
             "notify",
-            {"slot": "2026-12-24-12"},
+            {"items": [{"id": "notification:1", "type": "follow"}]},
             "2026-12-24T12:00:00+09:00",
         )
-        self.assertIn("unprocessed mentions, replies, quotes, reactions and incoming follows", prompt)
-        self.assertIn("newer than the cursor in files/misskey-social/state.json", prompt)
-        self.assertIn("Save the new cursor", prompt)
-        self.assertIn("may cover multiple threads", prompt)
+        self.assertIn("Handle only these notifications", prompt)
+        self.assertIn("runtime manages the notification cursor", prompt)
+        self.assertIn("Do not update the files/misskey-social/state.json cursor", prompt)
+        self.assertNotIn("Save the new cursor", prompt)
+
+    def test_notify_thread_prompt_is_scoped_to_thread(self):
+        prompt = prompts.build(
+            "notify-thread",
+            {
+                "thread_root_id": "root1",
+                "items": [{"id": "note:1", "type": "mention", "thread_root_id": "root1"}],
+            },
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("thread root root1", prompt)
+        self.assertIn("scoped to that thread", prompt)
+        self.assertIn("Handle only these notifications", prompt)
+        self.assertIn("Do not update the files/misskey-social/state.json cursor", prompt)
+        self.assertIn("runtime manages the notification cursor", prompt)
+
+    def test_wander_prompt_does_not_scan_notifications(self):
+        prompt = prompts.build(
+            "wander",
+            {"items": [{"timeline": "home"}]},
+            "2026-12-24T12:00:00+09:00",
+        )
+        self.assertIn("do not scan all notifications here", prompt)
+        self.assertIn("mugi_check_replies", prompt)
+        self.assertNotIn("First check unprocessed notifications", prompt)
 
     def test_wander_prompt_contains_limits(self):
         prompt = prompts.build(
@@ -112,7 +137,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("mugi_check_replies", prompt)
 
     def test_prompts_use_mugi_tools_instead_of_mk_py(self):
-        for kind in ("webhook", "notify", "wander"):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
             prompt = prompts.build(
                 kind,
                 {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},

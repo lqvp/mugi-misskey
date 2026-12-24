@@ -32,6 +32,56 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker._session_key({"kind": "notify", "payload": {"slot": "x"}}))
         self.assertIsNone(worker._session_key({"kind": "wander", "payload": {"items": [{}]}}))
 
+    def test_notify_failure_is_recorded_for_retry(self):
+        store = FakeJobStore()
+        job = {
+            "id": 8,
+            "kind": "notify-thread",
+            "payload": {
+                "session_key": "thread:root1",
+                "items": [{"notification_id": "n1"}],
+            },
+        }
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                mock.patch.object(
+                    worker.dsh_runner,
+                    "run_agent",
+                    side_effect=RuntimeError("dsh failed"),
+                ), \
+                mock.patch.object(worker.notify_scan, "record_retry") as record_retry:
+            worker.process_job(job, store)
+        self.assertEqual(store.done, [])
+        self.assertEqual(len(store.failed), 1)
+        record_retry.assert_called_once()
+        self.assertEqual(record_retry.call_args.args[0], "notify-thread")
+        self.assertEqual(record_retry.call_args.args[1], job["payload"])
+        self.assertIn("dsh failed", store.failed[0][1])
+
+    def test_notify_retry_record_failure_is_reported(self):
+        store = FakeJobStore()
+        job = {
+            "id": 9,
+            "kind": "notify",
+            "payload": {"items": [{"notification_id": "n2"}]},
+        }
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(worker.prompts, "build", return_value="prompt"), \
+                mock.patch.object(
+                    worker.dsh_runner,
+                    "run_agent",
+                    side_effect=RuntimeError("dsh failed"),
+                ), \
+                mock.patch.object(
+                    worker.notify_scan,
+                    "record_retry",
+                    side_effect=OSError("disk full"),
+                ):
+            worker.process_job(job, store)
+        self.assertEqual(len(store.failed), 1)
+        self.assertIn("retry record failed", store.failed[0][1])
+        self.assertIn("disk full", store.failed[0][1])
+
     def test_process_job_passes_session_key_to_the_runner(self):
         store = FakeJobStore()
         job = {

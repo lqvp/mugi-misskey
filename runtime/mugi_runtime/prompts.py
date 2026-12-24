@@ -66,14 +66,25 @@ Preflight items (JSON):
 """
 
 NOTIFY = """Misskey check for {bot} on {instance}.
-Call mugi_notifs with limit 30 and handle unprocessed mentions, replies, quotes, reactions and incoming follows from accounts without the bot flag that are newer than the cursor in files/misskey-social/state.json. This catch-up job may cover multiple threads; handle each thread with one reply.
-Follow files/misskey-social/PLAYBOOK.md: ignore mentions, replies and quotes from senders who are neither the owner nor mutual follows, and never follow back without the owner's explicit approval. Save the new cursor and any other memory files you update. Answer owner questions, requests and corrections that clearly call for a reply.
+The runtime preflight selected these non-thread notifications:
+{items}
+Handle only these notifications. Use mugi_notifs only to look up details if needed. Do not update the files/misskey-social/state.json cursor; the runtime manages the notification cursor.
+Follow files/misskey-social/PLAYBOOK.md: never follow back without the owner's explicit approval. Answer owner questions, requests and corrections that clearly call for a reply.
+{common}
+Current time (JST): {now}
+"""
+
+NOTIFY_THREAD = """Misskey notification check for {bot} on {instance}.
+The runtime preflight selected these notifications from one reply thread (thread root {thread_root}):
+{items}
+This job is scoped to that thread. Handle only these notifications; do not handle other threads. Use mugi_notifs or mugi_thread only to look up details or follow-ups from the same thread root. Do not update the files/misskey-social/state.json cursor; the runtime manages the notification cursor.
+Follow files/misskey-social/PLAYBOOK.md: ignore mentions, replies and quotes from senders who are neither the owner nor mutual follows, and never follow back without the owner's explicit approval. Answer owner questions, requests and corrections that clearly call for a reply.
 {common}
 Current time (JST): {now}
 """
 
 WANDER = """Misskey wander for {bot} on {instance}.
-First check unprocessed notifications with mugi_notifs (limit 30) and handle them under files/misskey-social/PLAYBOOK.md. Then call mugi_check_replies.
+Notifications are handled by the webhook and notify jobs; do not scan all notifications here. Call mugi_check_replies.
 Then browse only the home timeline with mugi_tl (limit 30). Never browse local, hybrid, or global, even via mugi_api.
 Follow the 'TL 巡回と自発投稿' section and honor max_reactions, may_reply, and may_post from the item. Record the wander in files/misskey-social/wander.json and save any other memory files you update.
 {common}
@@ -89,7 +100,12 @@ def _json(value: Any) -> str:
 
 def build(kind: str, payload: dict[str, Any], now: str) -> str:
     common = COMMON
-    template = {"webhook": WEBHOOK, "notify": NOTIFY, "wander": WANDER}.get(kind)
+    template = {
+        "webhook": WEBHOOK,
+        "notify": NOTIFY,
+        "notify-thread": NOTIFY_THREAD,
+        "wander": WANDER,
+    }.get(kind)
     if template is None:
         raise ValueError(f"unknown job kind: {kind}")
     items = payload.get("items", [])
@@ -99,4 +115,5 @@ def build(kind: str, payload: dict[str, Any], now: str) -> str:
         common=common,
         now=now,
         items=_json(items),
+        thread_root=payload.get("thread_root_id", ""),
     )

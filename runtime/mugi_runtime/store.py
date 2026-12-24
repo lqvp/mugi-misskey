@@ -59,6 +59,40 @@ class JobStore:
                 self._conn.rollback()
                 return None, False
 
+    def _job_from_row(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        job = dict(row)
+        job["payload"] = json.loads(job["payload"])
+        return job
+
+    def get(self, job_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+            return self._job_from_row(row)
+
+    def get_by_dedupe_key(self, dedupe_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE dedupe_key = ?",
+                (dedupe_key,),
+            ).fetchone()
+            return self._job_from_row(row)
+
+    def list_jobs(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if status is None:
+                rows = self._conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM jobs WHERE status = ? ORDER BY id",
+                    (status,),
+                ).fetchall()
+            return [self._job_from_row(row) for row in rows if row is not None]
+
     def claim_next(self) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(

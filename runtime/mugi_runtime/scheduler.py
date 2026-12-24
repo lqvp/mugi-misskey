@@ -5,10 +5,9 @@ import json
 import logging
 import os
 import time
-import uuid
 from pathlib import Path
 
-from . import config, preflight, store
+from . import config, notify_scan, preflight, store
 
 LOG = logging.getLogger("mugi_runtime.scheduler")
 
@@ -43,16 +42,12 @@ def enqueue_notify(now=None) -> str:
         return "skipped"
     job_store = store.JobStore(config.DB_PATH)
     try:
-        _, created = job_store.enqueue(
-            "notify",
-            f"notify:{slot}",
-            {"slot": slot, "run_id": uuid.uuid4().hex},
-        )
+        result = notify_scan.dispatch_notify(job_store, slot=slot, now=now)
     finally:
         job_store.close()
     _write_json_atomic(config.NOTIFY_STATE_PATH, {"last_slot": slot, "at": time.time()})
-    LOG.info("notify slot=%s queued=%s", slot, created)
-    return "queued" if created else "duplicate"
+    LOG.info("notify slot=%s result=%s", slot, result)
+    return result
 
 
 def enqueue_wander(now=None) -> str:
