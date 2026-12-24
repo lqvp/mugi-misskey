@@ -253,6 +253,16 @@ token はサービスを再起動すると変わります。
 - `mugi-memory` は、Bot の記憶と `private/` の機密情報のバックアップです。worker が実行のたびに commit / push します。
 - `private/env/` には `~/.config/mugi/*.env`、`private/dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。`mugi-misskey` には実値を置きません。
 
+## 今後の課題: Webhook 受信とスケジューラのプラグイン化
+
+現在の Webhook 受信とスケジューラは Python の `runtime/` にあります。これを DSH プラグインの常駐ホストへ移す案を検討しましたが、今回は見送りました。
+
+- `@deepseek-ai/dsh-webhook` は新しい DSH セッションを作るための runtime で、既存セッションの再開には対応していません。返信ツリー単位でセッションを再開する現在の方式にはそのまま使えません。
+- 常駐ホストで `ctx.agents.create` / `resume` を使うには、Web Host のプロファイル、エージェントプリセット、権限プリセット、ワークスペースの設定が必要です。`mugi` の人格とツールをそのホストに載せるには、現在の headless `mugi` プロファイルとは別の構成になります。
+- receiver のゲート、preflight、SQLite キュー、日次上限、memory の commit / push、通知カーソルと再試行をプラグイン側へ移すと、Python ランタイムのテスト済みの処理を JavaScript で作り直すことになります。移行の利点に対してリスクと検証量が大きいです。
+
+代替案として、`@deepseek-ai/dsh-webhook` をステートレスなイベント（例: GitHub のレビュー依頼）に使い、Misskey の返信ツリーは現在の `runtime/` と `mugi-dsh-plugin` の組み合わせを続けるのが現実的です。将来プラグイン化するなら、まず通知スケジューラだけをプラグインの `mugi_*` ツール経由で呼び出す小さな移行から始め、receiver とセッション管理は分けて検証するのが安全です。
+
 ## 制約
 
 - reaction は Webhook で届かないため、6 時間ごとの通知チェックまで遅れます。
