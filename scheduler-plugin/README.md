@@ -11,9 +11,11 @@ enqueue commands from the long-lived DSH Web process.
   claims, rate-limit counters, and maintenance reports.
 - `self-improve` runs every day at 04:00 JST and `memory-organize` runs every
   day at 03:30 JST. Both are maintenance lanes that open PRs.
-- The plugin calls `python3 -m mugi_runtime.cli notify` and
-  `python3 -m mugi_runtime.cli wander` with `PYTHONPATH` set to the runtime
-  directory. It does not handle webhooks, the job queue, or memory sync.
+- The plugin calls the TypeScript runtime CLI when
+  `~/mugi/runtime-ts/src/cli.ts` exists, otherwise
+  `python3 -m mugi_runtime.cli` as a fallback. Set `MUGI_RUNTIME_IMPL=python`
+  to force the Python runtime. It does not handle webhooks, the job queue, or
+  memory sync.
 
 ## Install
 
