@@ -322,6 +322,7 @@ async fn run() -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     if let Err(error) = run().await {
         eprintln!("mugi-streamd: {error}");
         std::process::exit(1);
