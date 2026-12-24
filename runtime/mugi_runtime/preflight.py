@@ -15,7 +15,7 @@ from . import config, misskey_api
 
 LOG = logging.getLogger("mugi_runtime.preflight")
 NOTE_TYPES = {"mention", "reply", "quote"}
-MAX_THREAD_DEPTH = 50
+MAX_THREAD_DEPTH = 20
 
 
 class PreflightError(RuntimeError):
@@ -59,7 +59,7 @@ def resolve_thread_root(note_id: str, *, max_depth: int = MAX_THREAD_DEPTH) -> s
             return current
         seen.add(current)
         try:
-            note = misskey_api.api("notes/show", {"noteId": current})
+            note = misskey_api.api("notes/show", {"noteId": current}, timeout=3.0)
         except misskey_api.MisskeyApiError as exc:
             LOG.warning("thread root lookup failed for %s: %s", current, exc)
             return current
