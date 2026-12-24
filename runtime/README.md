@@ -109,7 +109,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 
 | レーン | 発火 | ワークスペース | 役割 |
 | --- | --- | --- | --- |
-| `self-improve` | 毎週日曜 04:00 JST | `~/mugi/worktrees/mugi-misskey-self-improve` | 公開リポジトリの作業ツリーで1テーマだけ改善し、テストとPRを作る |
+| `self-improve` | 毎日 04:00 JST | `~/mugi/worktrees/mugi-misskey-self-improve` | 公開リポジトリの作業ツリーで1テーマだけ改善し、テストとPRを作る |
 | `memory-organize` | 毎日 03:30 JST | `~/mugi/worktrees/mugi-memory-organize` | メモリの日記・curiosity・READMEを安全に整理し、PRを作る |
 
 - 優先度は `webhook` > `notify-thread` > `notify` > `wander` > `memory-organize` > `self-improve`。メンテナンスは夜間の低優先度で、会話レーンを止めない。
