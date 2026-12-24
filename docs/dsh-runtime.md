@@ -37,6 +37,7 @@ Misskey
 
 定期実行: systemd timer → mugi-schedule → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
+ブラウザ: mugi プロファイル → Playwright MCP → Chromium
 検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
 ```
 
@@ -84,6 +85,12 @@ webhook のプロンプトは返信直前に `mk.py --raw notifs -n 30` とト�
 ### モデルと effort
 
 `mugi` プロファイルの `agent-default-model.reasoningEffort` は `medium` です。Fireworks のこのモデルは `off` / `low` / `medium` / `high` / `max` に対応しています。日常の返信には `medium`、複雑な調査には `high` が目安です。`max` は Bot の定型返信には過剰なので使いません。
+
+### ブラウザ
+
+`mugi` プロファイルには DSH の実験的プラグイン `@deepseek-ai/dsh-browser-use` と `@deepseek-ai/dsh-experimental-browser-use-playwright-mcp` を入れています。Playwright MCP の `mcp__playwright-mcp__*` ツールで Chromium を操作します。プロファイル例は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。
+
+Chromium は Playwright で用意します。例: `cd <profile> && node node_modules/playwright/cli.js install chromium`。ページのスナップショットは `.playwright-mcp/` に出力されるので、`mugi-memory` の `.gitignore` で除外しています。ブラウザの利用ルールは `mugi-memory` の `files/misskey-social/PLAYBOOK.md` の「ブラウザ」と、実行プロンプトのブラウザ規則にあります。
 
 ## 再現手順
 
