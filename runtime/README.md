@@ -14,12 +14,12 @@ Misskey
  │                                          mugi-receiver（127.0.0.1:8787）
  │                                            ・secret 検証、server 確認
  │                                            ・相互フォロー / 1日10件のゲート
- │                                            ・preflight、👀 ACK、SQLite に enqueue
+  │                                            ・preflight、SQLite に enqueue（👀 ACK と thread root は worker）
  │                                                         │
  │                                                         ▼
  │                                          mugi-worker（単一プロセス）
  │                                            ・dsh --profile mugi --json で1ターン実行
- │                                            ・終了後に mugi-memory を commit / push
+  │                                            ・返信ジョブ完了を先に確定し、mugi-memory の commit / push は別枠で再試行
  │                                                         │
  │                                                         ▼
  │                                          ~/mugi/mugi-memory
@@ -41,7 +41,7 @@ Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保�
 
 ## DSH プラグイン（Misskey 操作）
 
-Misskey の操作は、`plugin/` の Host プラグイン `mugi-dsh-plugin` が提供する `mugi_*` ツールで行います。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` があります。`ledger.json` と `affinity.json` は従来のファイルを共有しますが、形式は変えていません。
+Misskey の操作は、`plugin/` の Host プラグイン `mugi-dsh-plugin` が提供する `mugi_*` ツールで行います。`mugi_notifs`、`mugi_thread`、`mugi_note`、`mugi_react`、`mugi_unreact`、`mugi_emoji`、`mugi_tl`、`mugi_relation`、`mugi_follow`、`mugi_unfollow`、`mugi_user`、`mugi_aff`、`mugi_check_replies`、`mugi_api` があります。`ledger.json` と `affinity.json` は従来のファイルを共有します。読み取り系の `mugi_notifs` / `mugi_tl` / `mugi_thread` / `mugi_user` はコンパクト JSON が既定で、`raw: true` で生 JSON を返します。Misskey API の 429 と 502/503/504 は `Retry-After` を尊重して指数バックオフで再試行します。
 
 `mugi` プロファイルへはプロファイルの `DSH_HOME` を指定して入れます。
 
@@ -52,7 +52,7 @@ dsh plugin --profile mugi add ./plugin
 dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 ```
 
-プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。ツールの一覧とテストは [plugin/README.md](../plugin/README.md) を参照してください。
+プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。`note` は送信前トークン DLP、アップロード先の制限、返信の公開範囲クランプ、メンション上限（3 件）、日次ノート上限（30 件）を強制します。`ledger.json` と `affinity.json` の更新はロックし、返信は 2 段階予約で二重投稿を防ぎます。ツールの一覧とテストは [plugin/README.md](../plugin/README.md) を参照してください。
 
 ## 検索（RustXNG）
 
@@ -68,7 +68,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 
 ## スレッド単位の DSH セッション
 
-`MUGI_SESSION_MODE=thread` では、Webhook で届いたメンション・返信・引用の返信ツリーの根（thread root）ごとに DSH セッションを保存し、同じスレッドの続きを `--session-id` で再開します。thread root は `preflight` が `notes/show` の `replyId` を根までたどって決めます。取得に失敗したときの根はそのノートです。
+`MUGI_SESSION_MODE=thread` では、Webhook で届いたメンション・返信・引用の返信ツリーの根（thread root）ごとに DSH セッションを保存し、同じスレッドの続きを `--session-id` で再開します。Webhook の thread root は worker が `notes/show` の `replyId` を根までたどって決めます。通知チェックは `notify_scan` が同じ解決を使います。取得に失敗したときの根はそのノートです。
 
 - セッションの対応表は `~/.local/state/mugi/thread_sessions.json` に置きます。キーは `thread:<thread root>`、値は DSH の session ID です。
 - 既定では 14 日使われなかった対応を削除し、直近 500 件だけを残します。`MUGI_THREAD_SESSION_TTL_DAYS` と `MUGI_THREAD_SESSION_MAX` で変えられます。
@@ -87,7 +87,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 - フォロー・リアクションなど、単一の返信ツリーに結びつかない通知は `notify` ジョブにまとめます。`notify` は新しいセッションで実行します。
 - 通知のカーソルは `~/.local/state/mugi/notify_scan.json` に置きます。初回だけ `files/misskey-social/state.json` の `since` をレガシーカーソルとして読みます。
 - 1 回の通知チェックで作ったジョブは保留バッチとして記録し、すべて完了してからカーソルを進めます。保留バッチが終わるまで次のスキャンを待ちます。
-- 通知ジョブが失敗したときは、そのペイロードを `~/.local/state/mugi/notify_retry.json` に退避し、次の通知チェックで再投入します。
+- 通知ジョブが失敗したときは、そのペイロードを `~/.local/state/mugi/notify_retry.json` に退避し、`attempts` と `next_retry_at` で再投入を管理します。上限（3 回）を超えたものは `~/.local/state/mugi/notify_dead_letter.json` に退避します。worker はアイドル時にも期限の来た再試行をキューへ戻します。
 - Webhook と通知ジョブのプロンプトは `state.json` のカーソルを更新しません。TL 巡回は全通知をスキャンしません。
 
 `notify_scan.py` が通知の取得・分類・ジョブ投入・保留バッチ・再試行を担当します。
@@ -140,11 +140,15 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `mugi` プロファイルには DSH の実験的プラグイン `@deepseek-ai/dsh-browser-use` と `@deepseek-ai/dsh-experimental-browser-use-playwright-mcp` を入れています。Playwright MCP の `mcp__playwright-mcp__*` ツールで Chromium を操作します。プロファイル例は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`web` プロファイルにも同じブラウザプラグインを入れています。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-Chromium は Playwright で用意します。例: `cd <profile> && node node_modules/playwright/cli.js install chromium`。ページのスナップショットは `.playwright-mcp/` に出力されるので、`mugi-memory` の `.gitignore` で除外しています。ブラウザの利用ルールは `mugi-memory` の `files/misskey-social/PLAYBOOK.md` の「ブラウザ」と、実行プロンプトのブラウザ規則にあります。
+Chromium は Playwright で用意します。例: `cd <profile> && node node_modules/playwright/cli.js install chromium`。ページのスナップショットは `.playwright-mcp/` に出力されるので、`mugi-memory` の `.gitignore` で除外しています。ブラウザの利用ルールは実行プロンプトのブラウザ規則にあります。
 
 ## リアクション
 
-返信時は runtime の `👀` ACK を `mugi_react` で内容に合うリアクションに付け替えます。`mugi_react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mugi_emoji` で実在する名前を探すとよいです。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
+返信時は runtime の `👀` ACK を `mugi_react` で内容に合うリアクションに付け替えます。`mugi_react` は `👀` を自動で外します。カスタム絵文字を基本にし、`mugi_emoji` で実在する名前を探すとよいです。同じ相手へのリアクションのクールダウンは 45 分で、自分の `👀` を差し替えるときは例外です。選び方と回数制限は `mugi-memory` の `files/misskey-social/PLAYBOOK.md` にあります。
+
+## フォロー方針
+
+むぎは、Bot でない・新規の捨て垢でない・直近ノートがスパムでない相手なら、1 日 2 人まで自律でフォローできます。相手に頼まれただけではフォローせず、フォローしたら日記か軽い報告に残します。プラグインが bot・新規・スパム・日次上限を判定し、`mugi_follow` の `force=true` はオーナーが明示的に指示したときだけ使います。
 
 ## 返答モデル
 
@@ -167,15 +171,16 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 | `mugi_runtime/receiver.py` | Misskey の POST を受け、ゲートと preflight を通してキューに入れる |
 | `mugi_runtime/gate.py` | 相互フォロー確認と 1 日 10 件の上限（Devin 時代の Worker から移植） |
 | `mugi_runtime/misskey_api.py` | `users/relation` と `notes/reactions/create` の呼び出し |
-| `mugi_runtime/worker.py` | キューを 1 件ずつ処理し、DSH を呼び、memory を同期する |
+| `mugi_runtime/worker.py` | キューを 1 件ずつ処理し、DSH を呼び、memory を同期する。返信ジョブ完了を先に確定し、同期失敗はアイドル時に再試行する |
 | `mugi_runtime/scheduler.py` | 6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れる |
-| `mugi_runtime/notify_scan.py` | 通知の取得、スレッド分類、通知ジョブの投入、保留バッチ、再試行 |
-| `mugi_runtime/preflight.py` | preflight スクリプトを同じ環境変数契約で実行し、thread root を解決する |
+| `mugi_runtime/notify_scan.py` | 通知の取得、スレッド分類、通知ジョブの投入、保留バッチ、再試行と dead letter |
+| `mugi_runtime/preflight.py` | preflight スクリプトの直接実行と thread root 解決 |
 | `mugi_runtime/prompts.py` | Automation のプロンプトを DSH 用に読み替えたもの |
 | `mugi_runtime/dsh_runner.py` | `dsh --profile mugi --json` の起動とセッション再開 |
 | `mugi_runtime/thread_sessions.py` | 返信ツリーの根と DSH セッション ID の対応表 |
-| `mugi_runtime/sync.py` | `mugi-memory` の memory と private 設定を commit / push |
-| `mugi_runtime/store.py` | SQLite のジョブキューと日次カウンタ |
+| `mugi_runtime/sync.py` | `mugi-memory` の memory と private 設定を commit / push し、同期状態と wander のリングバッファを管理する |
+| `mugi_runtime/store.py` | SQLite のジョブキュー（優先度・同期状態つき）と日次カウンタ |
+| `mugi_runtime/health.py` | `/health` のメトリクスと wander のサーキットブレーカ |
 | `preflight/` | 公開リポジトリの preflight スクリプト（`BOT_USERNAME` は環境変数） |
 | `systemd/` | receiver・worker・定期実行のユーザーユニット |
 | `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng` の例 |
@@ -267,9 +272,17 @@ worker は `~/.config/mugi/*.env`、`DSH_HOME/.credentials.yaml`、`DSH_HOME/pro
 
 Misskey の Webhook テスト（`i/webhooks/test`）はダミーユーザーを使うため、相互フォロー確認で 503 になることがあります。実ユーザーの mention で確認します。
 
+## 改善パネルの反映（2026-12-24）
+
+- `wander_check` は `run: true` と `suggested_mode`（social/explore/create/diary）、`curiosity_path`、`diary_path`、`sandbox_dir`、`soft_budget` を返します。`preflight.run_wander` にも `run` の補完を入れ、実スクリプトを通す回帰テストを追加しました。
+- ジョブは `priority` で `webhook` を最優先にします。`worker` は返信ジョブの完了を先に確定し、memory 同期の失敗は `sync_status` / `sync_error` に記録してアイドル時に再試行します。通知の再試行は `attempts` / `next_retry_at` / dead letter で管理します。
+- プラグインはトークン DLP、アップロード許可パス、返信の公開範囲クランプ、メンション上限、日次ノート上限、45 分クールダウン（自分の `👀` 例外）、祖先取得、未反応のソフト指標、ロックと 2 段階予約、コンパクト JSON、5xx リトライを実装しました。フォローは 1 日 2 人までの条件付き自律に変更しました。
+- `/health` に `worker_alive`、`oldest_queued_age_sec`、`last_wander_queued_at`、`retry_queue_len`、`dead_letter_len`、`last_sync_ok`、`sync_failed`、`wander_circuit_open` を追加しました。wander は連続失敗または日次ジョブ上限で自動停止し、webhook は止めません。
+- `mugi-memory` は `persona.md` を主軸に、`PLAYBOOK.md` を 39 行へスリム化し、`curiosity.md`、`diary/`、`sandbox/`、`_archive/` を整備しました。旧 `mk.py` / relay / automation / preflight は `_archive/` に退避し、`wander.json` は直近 200 件に切り詰めます。
+
 ## 注意
 
-- 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
+- 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避し、`attempts` と `next_retry_at` で再投入します。上限を超えたものは `notify_dead_letter.json` に退避します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - 会話本文やトークンを journald に出さないよう、ログはジョブの種類・ID・成否だけにしています。DSH のセッションログは専用の `DSH_HOME` に置きます。
-- receiver は `users/relation` と `notes/reactions/create` を Bot トークンで呼びます。トークンに必要な権限があるか確認してください。
+- receiver は `users/relation` を、worker は `notes/reactions/create` を Bot トークンで呼びます。トークンに必要な権限があるか確認してください。
 - `thread_sessions.json` に保存するのは thread root と DSH の session ID だけです。会話本文やトークンは保存しません。
