@@ -118,6 +118,14 @@ class EventTests(unittest.TestCase):
         events.accept_event(self.store, mention_payload())
         self.assertEqual(len(self.api_calls), 1)
 
+    def test_owner_specified_mention_is_enqueued(self):
+        self.preflight_result["items"][0]["visibility"] = "specified"
+        with mock.patch.object(config, "OWNER_ID", "owner-id"):
+            result = events.accept_event(self.store, mention_payload())
+        self.assertTrue(result["queued"])
+        self.assertEqual(self.store.counts()["queued"], 1)
+        self.assertEqual(self.api_calls, [])
+
     def test_preflight_error_is_reported(self):
         with mock.patch.object(
             preflight,

@@ -255,6 +255,9 @@ def _handle_specified(job: dict[str, Any], job_store: store.JobStore) -> bool:
         if not isinstance(item, dict) or item.get("visibility") != "specified":
             remaining.append(item)
             continue
+        if specified.is_owner(item):
+            remaining.append(item)
+            continue
         handled_any = True
         try:
             specified.handle_item(job_store, item, source=str(job.get("kind", "worker")))

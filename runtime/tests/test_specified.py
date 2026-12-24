@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mugi_runtime import misskey_api, specified
+from mugi_runtime import config, misskey_api, specified
 from mugi_runtime.store import JobStore
 
 
@@ -37,6 +37,11 @@ class SpecifiedTests(unittest.TestCase):
 
     def test_non_specified_is_ignored(self):
         self.assertFalse(specified.handle_item(self.store, item(visibility="public")))
+        self.assertEqual(self.calls, [])
+
+    def test_owner_specified_is_allowed(self):
+        with mock.patch.object(config, "OWNER_ID", "actor1"):
+            self.assertFalse(specified.handle_item(self.store, item()))
         self.assertEqual(self.calls, [])
 
     def test_fixed_reply_is_specified_and_deduplicated(self):
