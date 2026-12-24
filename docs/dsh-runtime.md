@@ -63,6 +63,7 @@ Misskey
 - `mugi_runtime/misskey_api.py` は、`users/relation` と `notes/reactions/create`（👀 ACK）を Bot トークンで呼びます。
 - `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。
 - `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
+- `mugi_runtime/notify_scan.py` は、`i/notifications` を `sinceId` / `untilId` で読み、スレッドごとの `notify-thread` ジョブと非スレッドの `notify` ジョブに分けます。保留バッチと `notify_retry.json` も管理します。
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーへの確認とランタイムの自動 commit に置き換えています。
 - `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。`thread` モードでは `--session-id` でセッションを再開します。
 - `mugi_runtime/preflight.py` は `notes/show` の `replyId` を根までたどり、Webhook の項目に `thread_root_id` を付けます。
@@ -93,8 +94,8 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 - 対応表は `~/.local/state/mugi/thread_sessions.json` に置きます。キーは `thread:<thread root>`、値は DSH の session ID です。
 - 既定では 14 日使われなかった対応を削除し、直近 500 件だけを残します。`MUGI_THREAD_SESSION_TTL_DAYS` と `MUGI_THREAD_SESSION_MAX` で変えられます。
 - 保存したセッションが DSH に存在しないときは、対応表から消して新しいセッションで 1 回だけやり直します。
-- Webhook のプロンプトはトリガーのスレッドだけを扱い、`state.json` のカーソルは更新しません。通知チェックが全体のカーソルを管理します。
-- 通知チェック、TL 巡回、フォローやリアクションの Webhook は、ジョブが単一の返信ツリーに結びつかないため、新しいセッションで実行します。
+- Webhook のプロンプトはトリガーのスレッドだけを扱い、`state.json` のカーソルは更新しません。通知チェックのカーソルはランタイムが管理します。
+- 通知チェックは返信ツリーごとの `notify-thread` ジョブと、非スレッド通知の `notify` ジョブに分けます。`notify-thread` は同じ thread root のセッションを再開します。TL 巡回、フォローやリアクションの Webhook は単一の返信ツリーに結びつかないため、新しいセッションで実行します。
 - DSH のセッション本体のコンパクションは DSH に任せます。対応表が古い参照を整理しても、DSH のセッションは削除しません。
 
 DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使った2回目の実行が前回の内容を覚えていることを確認しています（2026-12-24）。以前の `fresh` 固定はセッション再開時の `flush on a closed handle` を避けるためのものでした。現在は `thread` を使い、再開できないセッションは新しいセッションでやり直します。
@@ -102,6 +103,12 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 ### むぎ自身のハーネス編集
 
 `dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できます。ルールは `PLAYBOOK.md` の「ハーネスの変更」にあり、プロファイルのシステムプロンプトとランタイムの COMMON プロンプトからも参照します。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻します。`mugi-worker` と `mugi-receiver` の再起動はむぎ自身では行わず、オーナーに報告します。公開リポジトリはブランチと PR を使います。
+
+### 通知チェックの分割
+
+6 時間ごとの通知チェックは、ランタイムが `i/notifications` を読み、通知を `notify-thread` と `notify` に分ける仕組みです。`notify-thread` は返信ツリーの根ごとのジョブで、同じ thread root の DSH セッションを再開します。`notify` はフォロー・リアクションなど単一の返信ツリーに結びつかない通知をまとめ、新しいセッションで実行します。
+
+カーソルは `~/.local/state/mugi/notify_scan.json` に置く場所です。初回だけ `files/misskey-social/state.json` の `since` をレガシーカーソルとして読みます。1 回の通知チェックで作ったジョブは保留バッチとして記録し、すべて完了してからカーソルを進める段階です。通知ジョブが失敗したときは、そのペイロードを `~/.local/state/mugi/notify_retry.json` に退避し、次の通知チェックで再投入します。Webhook と通知ジョブのプロンプトは `state.json` のカーソルを更新しません。TL 巡回は全通知をスキャンしません。
 
 ### Cloudflare Worker をなくした理由
 
@@ -249,9 +256,9 @@ token はサービスを再起動すると変わります。
 ## 制約
 
 - reaction は Webhook で届かないため、6 時間ごとの通知チェックまで遅れます。
-- 結果が不明な失敗は自動再試行しません。6 時間ごとの通知チェックで取りこぼしを拾います。
+- 結果が不明な失敗は自動再試行しません。通知ジョブの失敗は `notify_retry.json` に退避して次の通知チェックで再投入します。Webhook の失敗は 6 時間ごとの通知チェックで取りこぼしを拾います。
 - worker は 1 プロセスで、キューを直列に処理します。
-- Webhook のメンション・返信・引用は返信ツリー単位のセッションを使います。通知チェック、TL 巡回、フォローやリアクションの Webhook は単一の返信ツリーに結びつかないため、新しいセッションで実行します。
+- Webhook のメンション・返信・引用と通知チェックの `notify-thread` は返信ツリー単位のセッションを使います。非スレッド通知、TL 巡回、フォローやリアクションの Webhook は単一の返信ツリーに結びつかないため、新しいセッションで実行します。
 - セッション対応表は TTL と件数で整理します。DSH のセッション本体のコンパクションは DSH に任せます。
 
 ## 参考
