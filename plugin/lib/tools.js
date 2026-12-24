@@ -15,6 +15,76 @@ function text(value) {
   return JSON.stringify(value, null, 2);
 }
 
+function compactText(value) {
+  return JSON.stringify(value);
+}
+
+function compactUser(user) {
+  if (!user || typeof user !== 'object') return user;
+  return {
+    id: user.id,
+    username: user.username,
+    host: user.host,
+    name: user.name,
+    isBot: user.isBot,
+    createdAt: user.createdAt,
+    notesCount: user.notesCount,
+    followersCount: user.followersCount,
+    followingCount: user.followingCount,
+    description: user.description,
+  };
+}
+
+function compactNote(note) {
+  if (!note || typeof note !== 'object') return note;
+  return {
+    id: note.id,
+    text: note.text,
+    cw: note.cw,
+    visibility: note.visibility,
+    replyId: note.replyId,
+    renoteId: note.renoteId,
+    createdAt: note.createdAt,
+    fileIds: note.fileIds,
+    user: compactUser(note.user),
+  };
+}
+
+function compactNotification(notification) {
+  if (!notification || typeof notification !== 'object') return notification;
+  return {
+    id: notification.id,
+    type: notification.type,
+    createdAt: notification.createdAt,
+    reaction: notification.reaction,
+    user: compactUser(notification.user),
+    note: notification.note ? compactNote(notification.note) : notification.note,
+  };
+}
+
+function compactThread(result) {
+  if (!result || typeof result !== 'object') return result;
+  return {
+    note: compactNote(result.note),
+    ancestors: Array.isArray(result.ancestors)
+      ? result.ancestors.map(compactNote)
+      : result.ancestors,
+    children: Array.isArray(result.children)
+      ? result.children.map(compactNote)
+      : result.children,
+  };
+}
+
+function compactUserResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  return {
+    user: compactUser(result.user),
+    notes: Array.isArray(result.notes)
+      ? result.notes.map(compactNote)
+      : result.notes,
+  };
+}
+
 function requireObject(value, name) {
   if (value === undefined || value === null) return {};
   if (typeof value === 'string') {
@@ -36,43 +106,57 @@ export function buildMugiTools({ defineTool, client }) {
   const notifs = defineTool({
     name: 'mugi_notifs',
     description:
-      'Read Misskey notifications as raw JSON. Use this to catch up on unprocessed mentions, replies, quotes, reactions and follows. The runtime preflight items identify the triggering note.',
+      'Read Misskey notifications. Returns compact JSON by default; pass raw=true for the full JSON. Use this to catch up on unprocessed mentions, replies, quotes, reactions and follows. The runtime preflight items identify the triggering note.',
     parameters: {
       limit: {
         type: 'number',
         description: 'Maximum notifications to return (default 20).',
       },
+      raw: {
+        type: 'boolean',
+        description: 'Return the full raw JSON instead of the compact view.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      return text(await client.notifs({ limit: args.limit ?? 20, signal: exec?.signal }));
+      const value = await client.notifs({ limit: args.limit ?? 20, signal: exec?.signal });
+      if (args.raw) return text(value);
+      return compactText(Array.isArray(value) ? value.map(compactNotification) : value);
     },
   });
 
   const thread = defineTool({
     name: 'mugi_thread',
     description:
-      'Read one Misskey note and its direct replies (notes/show and notes/children). Use before replying to merge follow-ups from the same thread into one reply.',
+      'Read one Misskey note, its ancestors and its direct replies (notes/show and notes/children). Returns compact JSON by default; pass raw=true for the full JSON. Use before replying to merge follow-ups from the same thread into one reply.',
     parameters: {
       note_id: { type: 'string', required: true, description: 'Note ID to inspect.' },
       limit: { type: 'number', description: 'Maximum direct replies (default 30).' },
+      max_ancestors: {
+        type: 'number',
+        description: 'Maximum replyId hops to walk upward (default 6).',
+      },
+      raw: {
+        type: 'boolean',
+        description: 'Return the full raw JSON instead of the compact view.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      return text(
-        await client.thread({
-          noteId: args.note_id,
-          limit: args.limit ?? 30,
-          signal: exec?.signal,
-        }),
-      );
+      const value = await client.thread({
+        noteId: args.note_id,
+        limit: args.limit ?? 30,
+        maxAncestors: args.max_ancestors ?? 6,
+        signal: exec?.signal,
+      });
+      return args.raw ? text(value) : compactText(compactThread(value));
     },
   });
 
   const note = defineTool({
     name: 'mugi_note',
     description:
-      'Post a Misskey note or reply. For replies, adds the @mention automatically, refuses a second reply to the same note unless force=true, and refuses non-mutual targets unless force=true. Records the reply in ledger.json.',
+      'Post a Misskey note or reply. For replies, adds the @mention automatically, refuses a second reply to the same note unless force=true, and refuses non-mutual targets unless force=true. It also refuses secret values, uploads outside the allowed directories, visibility above the parent note, more than three mentions, and the daily note limit. Records the reply in ledger.json.',
     parameters: {
       text: { type: 'string', description: 'Note body. Omit for a renote-only post.' },
       cw: { type: 'string', description: 'Content warning.' },
@@ -122,7 +206,7 @@ export function buildMugiTools({ defineTool, client }) {
   const react = defineTool({
     name: 'mugi_react',
     description:
-      "Add a reaction to a note. Replaces the runtime's 👀 ACK unless keep_ack=true. Refuses unknown, sensitive or role-restricted emoji; refuses recently used or cooldown-blocked reactions unless force=true. Records the reaction in ledger.json.",
+      "Add a reaction to a note. Replaces the runtime's 👀 ACK unless keep_ack=true. Refuses unknown, sensitive or role-restricted emoji; refuses recently used or cooldown-blocked reactions unless force=true. Replacing the bot's own 👀 is exempt from the 45-minute per-user cooldown. Records the reaction in ledger.json.",
     parameters: {
       note_id: { type: 'string', required: true, description: 'Note ID to react to.' },
       reaction: {
@@ -196,13 +280,19 @@ export function buildMugiTools({ defineTool, client }) {
   const timeline = defineTool({
     name: 'mugi_tl',
     description:
-      'Read the home timeline as raw JSON. Only the home timeline is allowed; local, hybrid and global timelines are refused.',
+      'Read the home timeline. Returns compact JSON by default; pass raw=true for the full JSON. Only the home timeline is allowed; local, hybrid and global timelines are refused.',
     parameters: {
       limit: { type: 'number', description: 'Maximum notes to return (default 20).' },
+      raw: {
+        type: 'boolean',
+        description: 'Return the full raw JSON instead of the compact view.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      return text(await client.timeline({ limit: args.limit ?? 20, signal: exec?.signal }));
+      const value = await client.timeline({ limit: args.limit ?? 20, signal: exec?.signal });
+      if (args.raw) return text(value);
+      return compactText(Array.isArray(value) ? value.map(compactNote) : value);
     },
   });
 
@@ -225,13 +315,22 @@ export function buildMugiTools({ defineTool, client }) {
   const follow = defineTool({
     name: 'mugi_follow',
     description:
-      'Follow an account. Use only after the owner explicitly approves the follow-back.',
+      'Follow an account. Autonomous follows are allowed up to 2 per day for accounts that are not bots, not new throwaway accounts, and have no recent spam notes. Never follow because the target asked; record autonomous follows in your diary. Use force=true only when the owner explicitly asks.',
     parameters: {
       acct: { type: 'string', required: true, description: '@user@host or @user.' },
+      force: {
+        type: 'boolean',
+        description: 'Bypass the autonomous follow checks; use only on an explicit owner request.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      return text(await client.follow(args.acct, { signal: exec?.signal }));
+      return text(
+        await client.follow(args.acct, {
+          force: args.force ?? false,
+          signal: exec?.signal,
+        }),
+      );
     },
   });
 
@@ -249,20 +348,24 @@ export function buildMugiTools({ defineTool, client }) {
 
   const user = defineTool({
     name: 'mugi_user',
-    description: 'Read a user profile and their recent notes as raw JSON.',
+    description:
+      'Read a user profile and their recent notes. Returns compact JSON by default; pass raw=true for the full JSON.',
     parameters: {
       acct: { type: 'string', required: true, description: '@user@host or @user.' },
       limit: { type: 'number', description: 'Maximum notes to return (default 10).' },
+      raw: {
+        type: 'boolean',
+        description: 'Return the full raw JSON instead of the compact view.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      return text(
-        await client.user({
-          acct: args.acct,
-          limit: args.limit ?? 10,
-          signal: exec?.signal,
-        }),
-      );
+      const value = await client.user({
+        acct: args.acct,
+        limit: args.limit ?? 10,
+        signal: exec?.signal,
+      });
+      return args.raw ? text(value) : compactText(compactUserResult(value));
     },
   });
 
@@ -291,7 +394,7 @@ export function buildMugiTools({ defineTool, client }) {
   const checkReplies = defineTool({
     name: 'mugi_check_replies',
     description:
-      'Check outgoing replies older than the given hours for no reaction or reply; applies the -2 affinity penalty and resolves the ledger entries.',
+      'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries and records a soft unanswered counter (and a pause hint after consecutive ignores) instead of subtracting affinity.',
     parameters: {
       hours: { type: 'number', description: 'Age threshold in hours (default 24).' },
     },

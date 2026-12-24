@@ -66,7 +66,7 @@ test('mugi_notifs and mugi_thread forward their arguments', async () => {
   assert.deepEqual(client.calls[0], { name: 'notifs', args: [{ limit: 5, signal: undefined }] });
   assert.deepEqual(client.calls[1], {
     name: 'thread',
-    args: [{ noteId: 'n1', limit: 7, signal: undefined }],
+    args: [{ noteId: 'n1', limit: 7, maxAncestors: 6, signal: undefined }],
   });
 });
 
@@ -119,8 +119,68 @@ test('mugi_unreact and mugi_follow forward their arguments', async () => {
   await follow.execute({ acct: '@alice@example.com' }, {});
   await unfollow.execute({ acct: '@alice@example.com' }, {});
   assert.deepEqual(client.calls[0].args, ['n1', '👍', { signal: undefined }]);
-  assert.deepEqual(client.calls[1].args, ['@alice@example.com', { signal: undefined }]);
+  assert.deepEqual(client.calls[1].args, [
+    '@alice@example.com',
+    { force: false, signal: undefined },
+  ]);
   assert.deepEqual(client.calls[2].args, ['@alice@example.com', { signal: undefined }]);
+});
+
+test('compact output is the default for read tools and raw restores full JSON', async () => {
+  const user = {
+    id: 'u1',
+    username: 'alice',
+    host: null,
+    name: 'Alice',
+    isBot: false,
+    avatarUrl: 'https://example.com/avatar.png',
+    description: 'hello',
+  };
+  const note = {
+    id: 'n1',
+    text: 'hi',
+    visibility: 'public',
+    user,
+    avatarUrl: 'https://example.com/note.png',
+  };
+  const notification = {
+    id: 'notif1',
+    type: 'mention',
+    user,
+    note,
+    extra: 'drop-me',
+  };
+  const client = fakeClient({
+    notifs: async () => [notification],
+    timeline: async () => [note],
+    thread: async () => ({ note, ancestors: [note], children: [note] }),
+    user: async () => ({ user, notes: [note] }),
+  });
+  const tools = buildMugiTools({ defineTool, client });
+  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+
+  const notifs = await byName.mugi_notifs.execute({}, {});
+  assert.equal(notifs.includes('\n'), false);
+  assert.equal(JSON.parse(notifs)[0].extra, undefined);
+  const notifsRaw = await byName.mugi_notifs.execute({ raw: true }, {});
+  assert.equal(JSON.parse(notifsRaw)[0].extra, 'drop-me');
+
+  const tl = JSON.parse(await byName.mugi_tl.execute({}, {}));
+  assert.equal(tl[0].avatarUrl, undefined);
+  assert.equal(JSON.parse(await byName.mugi_tl.execute({ raw: true }, {}))[0].avatarUrl, 'https://example.com/note.png');
+
+  const thread = JSON.parse(await byName.mugi_thread.execute({ note_id: 'n1' }, {}));
+  assert.equal(thread.note.avatarUrl, undefined);
+  assert.equal(thread.ancestors.length, 1);
+  assert.equal(thread.children.length, 1);
+  const threadRaw = JSON.parse(await byName.mugi_thread.execute({ note_id: 'n1', raw: true }, {}));
+  assert.equal(threadRaw.note.avatarUrl, 'https://example.com/note.png');
+
+  const userResult = JSON.parse(await byName.mugi_user.execute({ acct: '@alice' }, {}));
+  assert.equal(userResult.user.avatarUrl, undefined);
+  assert.equal(userResult.notes.length, 1);
+  const userRaw = JSON.parse(await byName.mugi_user.execute({ acct: '@alice', raw: true }, {}));
+  assert.equal(userRaw.user.avatarUrl, 'https://example.com/avatar.png');
 });
 
 test('mugi_api parses a JSON string and rejects a non-object', async () => {

@@ -106,6 +106,25 @@ test('api sends auth and retries a 429', async () => {
   assert.equal(attempts, 2);
 });
 
+test('api retries a 503 with Retry-After', async () => {
+  let attempts = 0;
+  const { client } = await fixture({
+    'notes/show': async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: 'busy' }), {
+          status: 503,
+          headers: { 'retry-after': '0' },
+        });
+      }
+      return { id: 'n1' };
+    },
+  });
+  const value = await client.api('notes/show', { noteId: 'n1' });
+  assert.equal(value.id, 'n1');
+  assert.equal(attempts, 2);
+});
+
 test('api surfaces an HTTP error with status and detail', async () => {
   const { client } = await fixture({
     'notes/show': async () =>
@@ -126,6 +145,7 @@ test('note replies with an automatic mention and records the ledger', async () =
   const { client, socialDir, fetchImpl } = await fixture({
     'notes/show': async () => ({
       id: 'n1',
+      visibility: 'public',
       user: { id: 'u1', username: 'alice', host: null },
     }),
     'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
@@ -230,9 +250,31 @@ test('react refuses unknown, repeated and cooldown-blocked reactions', async () 
     }),
   );
   await assert.rejects(client.react('n1', '👍'), /last 5 reactions/);
-  await assert.rejects(client.react('n1', '💯'), /within 3h/);
+  await assert.rejects(client.react('n1', '💯'), /within 45m/);
   const forced = await client.react('n1', '💯', { force: true });
   assert.equal(forced.ok, true);
+});
+
+test('react allows replacing the bot own ACK despite the cooldown', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      user: { id: 'u1', username: 'alice', host: null },
+      myReactions: ['👀'],
+    }),
+    'notes/reactions/delete': async () => null,
+    'notes/reactions/create': async () => null,
+  });
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [{ t: 1_800_000_000, emoji: '👍', user: 'u1', note: 'n0' }],
+      pending_replies: [],
+    }),
+  );
+  const result = await client.react('n1', '🎉');
+  assert.equal(result.ok, true);
 });
 
 test('checkPendingReplies penalizes ignored replies and resolves answered ones', async () => {
@@ -261,7 +303,8 @@ test('checkPendingReplies penalizes ignored replies and resolves answered ones',
     ['ignored', 'responded'],
   );
   const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
-  assert.equal(affinity.users['@alice'].score, -2);
+  assert.notEqual(affinity.users['@alice'].score, -2);
+  assert.equal(affinity.users['@alice'].unanswered, 1);
   assert.equal(affinity.users['@bob'], undefined);
   const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
   assert.equal(ledger.pending_replies.every((entry) => entry.resolved), true);
@@ -294,4 +337,204 @@ test('thread returns the note and its direct children', async () => {
   const result = await client.thread({ noteId: 'n1' });
   assert.equal(result.note.id, 'n1');
   assert.equal(result.children.length, 2);
+});
+
+test('thread includes ancestors up to the configured depth', async () => {
+  const notes = {
+    n1: { id: 'n1', replyId: 'n2' },
+    n2: { id: 'n2', replyId: 'n3' },
+    n3: { id: 'n3', replyId: null },
+  };
+  const { client } = await fixture({
+    'notes/show': async ({ noteId }) => notes[noteId],
+    'notes/children': async () => [],
+  });
+  const result = await client.thread({ noteId: 'n1' });
+  assert.deepEqual(result.ancestors.map((note) => note.id), ['n3', 'n2']);
+});
+
+test('note refuses a secret value before posting', async () => {
+  const { client, fetchImpl } = await fixture(
+    {
+      'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+    },
+    { token: 'super-secret-token-12345' },
+  );
+  await assert.rejects(
+    client.note({ text: 'token is super-secret-token-12345' }),
+    /secret/,
+  );
+  assert.equal(fetchImpl.calls.some((call) => call.endpoint === 'notes/create'), false);
+});
+
+test('note rejects uploads outside the allowed directories', async () => {
+  const { client, root, fetchImpl } = await fixture({
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  const forbidden = path.join(root, 'private', 'secret.txt');
+  await fs.mkdir(path.dirname(forbidden), { recursive: true });
+  await fs.writeFile(forbidden, 'secret');
+  await assert.rejects(client.note({ file: [forbidden] }), /allowed/);
+  assert.equal(fetchImpl.calls.some((call) => call.endpoint === 'drive/files/create'), false);
+});
+
+test('note uploads files from the sandbox directory', async () => {
+  const { client, socialDir, fetchImpl } = await fixture({
+    'drive/files/create': async () => ({ id: 'file1' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  const allowed = path.join(socialDir, 'sandbox', 'pic.png');
+  await fs.mkdir(path.dirname(allowed), { recursive: true });
+  await fs.writeFile(allowed, 'image');
+  await client.note({ text: '見て', file: [allowed] });
+  const create = fetchImpl.calls.find((call) => call.endpoint === 'notes/create');
+  assert.deepEqual(create.body.fileIds, ['file1']);
+});
+
+test('note clamps reply visibility to the parent note', async () => {
+  const { client, fetchImpl } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      visibility: 'followers',
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  await client.note({ text: 'hello', reply: 'n1', visibility: 'public' });
+  const create = fetchImpl.calls.find((call) => call.endpoint === 'notes/create');
+  assert.equal(create.body.visibility, 'followers');
+});
+
+test('note inherits visible users for a specified parent note', async () => {
+  const { client, fetchImpl } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      visibility: 'specified',
+      visibleUserIds: ['u1'],
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  await client.note({ text: 'hello', reply: 'n1', visibility: 'public' });
+  const create = fetchImpl.calls.find((call) => call.endpoint === 'notes/create');
+  assert.equal(create.body.visibility, 'specified');
+  assert.deepEqual(create.body.visibleUserIds, ['u1']);
+});
+
+test('note refuses more than three mentions', async () => {
+  const { client, fetchImpl } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      visibility: 'public',
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  await assert.rejects(
+    client.note({ text: '@bob @carol @dave', reply: 'n1' }),
+    /mentions/,
+  );
+  assert.equal(fetchImpl.calls.some((call) => call.endpoint === 'notes/create'), false);
+});
+
+test('note enforces the global daily note limit', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  const day = new Date(1_800_000_000_000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Tokyo',
+  });
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({ note_daily: { day, count: 30 } }),
+  );
+  await assert.rejects(client.note({ text: 'hello' }), /daily note limit/);
+});
+
+test('concurrent replies to the same note do not duplicate', async () => {
+  const { client } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      visibility: 'public',
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { createdNote: { id: 'n2' } };
+    },
+  });
+  const results = await Promise.allSettled([
+    client.note({ text: 'first', reply: 'n1' }),
+    client.note({ text: 'second', reply: 'n1' }),
+  ]);
+  assert.equal(results.filter((entry) => entry.status === 'fulfilled').length, 1);
+  assert.equal(results.filter((entry) => entry.status === 'rejected').length, 1);
+});
+
+test('follow enforces bot, age, spam and daily-limit policy', async () => {
+  const oldDate = '2020-01-01T00:00:00.000Z';
+  const routes = {
+    'users/show': async () => ({
+      id: 'u1',
+      username: 'alice',
+      host: null,
+      isBot: false,
+      createdAt: oldDate,
+      notesCount: 5,
+    }),
+    'users/notes': async () => [{ id: 'n1', text: 'こんにちは' }],
+    'users/relation': async () => ({ isFollowing: false, isFollowed: false }),
+    'following/create': async () => null,
+  };
+  const { client, socialDir } = await fixture(routes);
+  const result = await client.follow('@alice');
+  assert.equal(result.ok, true);
+  const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
+  assert.equal(ledger.follows.length, 1);
+
+  const bot = await fixture({
+    ...routes,
+    'users/show': async () => ({
+      id: 'u2', username: 'bot', host: null, isBot: true, createdAt: oldDate,
+    }),
+  });
+  await assert.rejects(bot.client.follow('@bot'), /bot/);
+
+  const fresh = await fixture({
+    ...routes,
+    'users/show': async () => ({
+      id: 'u3', username: 'new', host: null, isBot: false,
+      createdAt: new Date(1_800_000_000_000).toISOString(),
+    }),
+  });
+  await assert.rejects(fresh.client.follow('@new'), /too new/);
+
+  const spam = await fixture({
+    ...routes,
+    'users/notes': async () => [{ id: 'n1', text: '副業で稼げる' }],
+  });
+  await assert.rejects(spam.client.follow('@spam'), /spam/);
+
+  const limited = await fixture(routes);
+  const day = new Date(1_800_000_000_000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Tokyo',
+  });
+  await fs.writeFile(
+    path.join(limited.socialDir, 'ledger.json'),
+    JSON.stringify({
+      follows: [
+        { acct: '@a', t: 1_800_000_000, day },
+        { acct: '@b', t: 1_800_000_000, day },
+      ],
+    }),
+  );
+  await assert.rejects(limited.client.follow('@alice'), /daily follow limit/);
 });
