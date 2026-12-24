@@ -79,6 +79,7 @@ def handle_item(job_store: Any, item: dict[str, Any], source: str = "event") -> 
         misskey_api.api("notes/create", payload)
     except misskey_api.MisskeyApiError as exc:
         job_store.release_fixed_reply(key)
+        job_store.release_fixed_reply_slot(day, item.get("actor_id"))
         LOG.error("specified reply failed source=%s: %s", source, exc)
         raise SpecifiedReplyError("specified reply failed") from exc
     LOG.info("specified blocked source=%s type=%s", source, item.get("type"))

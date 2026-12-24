@@ -131,6 +131,15 @@ export class JobStore {
     return true;
   }
 
+  releaseFixedReplySlot(day: string, userId: string): void {
+    this.db.prepare(
+      'UPDATE fixed_reply_limits SET count = count - 1 WHERE day = ? AND user_id = ? AND count > 0'
+    ).run(day, userId);
+    this.db.prepare(
+      'DELETE FROM fixed_reply_limits WHERE day = ? AND user_id = ? AND count <= 0'
+    ).run(day, userId);
+  }
+
   prune(args: { doneBefore: number; failedBefore: number; claimBefore: number; dayBefore: string }): Record<string, number> {
     const done = this.db.prepare(
       "DELETE FROM jobs WHERE status = 'done' AND COALESCE(finished_at, created_at) < ? AND (sync_status IS NULL OR sync_status != 'failed')"

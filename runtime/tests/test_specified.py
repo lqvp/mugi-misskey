@@ -77,6 +77,26 @@ class SpecifiedTests(unittest.TestCase):
         self.assertTrue(specified.handle_item(self.store, item()))
         self.assertEqual(len(self.calls), 1)
 
+    def test_failure_releases_the_daily_slot(self):
+        calls = []
+        state = {"fail": True}
+
+        def fake_api(endpoint, params, timeout=5):
+            if state["fail"]:
+                state["fail"] = False
+                raise misskey_api.MisskeyApiError("failed")
+            calls.append((endpoint, params))
+            return {}
+
+        with mock.patch.object(config, "FIXED_REPLY_DAILY_LIMIT", 1):
+            with mock.patch.object(misskey_api, "api", side_effect=fake_api):
+                with self.assertRaises(specified.SpecifiedReplyError):
+                    specified.handle_item(self.store, item(note_id="note1"))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note1")))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note2")))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["replyId"], "note1")
+
 
 if __name__ == "__main__":
     unittest.main()

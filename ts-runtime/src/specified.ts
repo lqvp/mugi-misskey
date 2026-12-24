@@ -37,6 +37,7 @@ export async function handleItem(jobStore: any, item: any, source = 'event'): Pr
     await misskey_api.api('notes/create', payload);
   } catch (error) {
     jobStore.releaseFixedReply(key);
+    jobStore.releaseFixedReplySlot(day, item.actor_id);
     throw new SpecifiedReplyError('specified reply failed');
   }
   return true;

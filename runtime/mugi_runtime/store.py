@@ -176,6 +176,20 @@ class JobStore:
             self._conn.commit()
             return True
 
+    def release_fixed_reply_slot(self, day: str, user_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE fixed_reply_limits SET count = count - 1 "
+                "WHERE day = ? AND user_id = ? AND count > 0",
+                (day, user_id),
+            )
+            self._conn.execute(
+                "DELETE FROM fixed_reply_limits "
+                "WHERE day = ? AND user_id = ? AND count <= 0",
+                (day, user_id),
+            )
+            self._conn.commit()
+
     def prune(
         self,
         *,

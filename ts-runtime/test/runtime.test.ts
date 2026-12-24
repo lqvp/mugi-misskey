@@ -83,6 +83,35 @@ test('specified fixed reply is deduplicated and rate limited', async () => {
   db.close();
 });
 
+test('failed specified fixed reply releases the daily slot', async () => {
+  calls.length = 0;
+  const originalFetch = globalThis.fetch;
+  let failOnce = true;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.endsWith('/api/notes/create') && failOnce) {
+      failOnce = false;
+      calls.push({ url, body: JSON.parse(init.body) });
+      return new Response('{}', { status: 400 });
+    }
+    return originalFetch(input, init);
+  }) as any;
+  const db = new store.JobStore(path.join(root, 'specified-slot.sqlite3'));
+  try {
+    await assert.rejects(
+      () => specified.handleItem(db, specifiedItem('s1')),
+      specified.SpecifiedReplyError,
+    );
+    assert.equal(await specified.handleItem(db, specifiedItem('s1')), true);
+    assert.equal(await specified.handleItem(db, specifiedItem('s2')), true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.replyId, 's1');
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
+});
+
 test('owner specified is not blocked', async () => {
   calls.length = 0;
   const db = new store.JobStore(path.join(root, 'owner.sqlite3'));
