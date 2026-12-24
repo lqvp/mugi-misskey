@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Mugi Misskey tools">
+  <rect width="64" height="64" rx="14" fill="#f6b6c8"/>
+  <path d="M32 13c-8 6-12 14-12 23 0 9 5 15 12 15s12-6 12-15c0-9-4-17-12-23Z" fill="#fff7f2"/>
+  <path d="M32 20v26" stroke="#e58aa5" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M21 39c5-1 8 1 11 5M43 39c-5-1-8 1-11 5" stroke="#7aa96b" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  <circle cx="46" cy="17" r="4" fill="#fff7f2"/>
+</svg>
