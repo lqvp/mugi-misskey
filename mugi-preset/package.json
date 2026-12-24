@@ -4,9 +4,6 @@
   "private": true,
   "type": "module",
   "description": "Mugi agent preset for the DSH Web profile.",
-  "dependencies": {
-    "mugi-dsh-plugin": "link:../plugin"
-  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

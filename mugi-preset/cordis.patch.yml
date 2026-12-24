@@ -1,5 +1,6 @@
-# Agent preset mugi: Misskey bot むぎ with the mugi_* tools and the standard
-# agent tools. Install it in the web profile with `dsh plugin --profile web add ./mugi-preset`.
+# Agent preset mugi: Misskey bot むぎ persona and standard agent tools.
+# The mugi_* tools come from the Host-level mugi-dsh-plugin.
+# Install it in the web profile with `dsh plugin --profile web add ./mugi-preset`.
 - insert:
     - id: preset-mugi
       name: '@deepseek-ai/dsh-agent-preset'
@@ -138,8 +139,6 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          - id: mugi-dsh-plugin
-            name: mugi-dsh-plugin
           - id: tool-cordis
             name: '@deepseek-ai/dsh-tool-cordis'
           - id: present

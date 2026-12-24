@@ -15,7 +15,6 @@ test('manifest names the mugi preset bundle', () => {
 
 test('patch declares the mugi preset and tools', () => {
   assert.match(patch, /id: preset-mugi/);
-  assert.match(patch, /id: mugi-dsh-plugin/);
   assert.match(patch, /id: persona/);
   assert.match(patch, /mugi_\* tools/);
 });
