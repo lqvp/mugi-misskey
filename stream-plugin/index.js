@@ -3,6 +3,7 @@
  * Web host and enqueue them into the existing mugi runtime queue.
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createStatusWriter, createStream } from './lib/stream.js';
 
@@ -15,9 +16,20 @@ const DEFAULT_STATE_DIR = process.env.MUGI_STATE_DIR
   ?? path.join(process.env.HOME ?? '/home/m', '.local/state/mugi');
 const DEFAULT_STATUS_PATH = process.env.MUGI_STREAM_STATUS_PATH
   ?? path.join(DEFAULT_STATE_DIR, 'stream_status.json');
+const TS_CLI = process.env.MUGI_RUNTIME_TS_CLI
+  ?? path.join(process.env.HOME ?? '/home/m', 'mugi', 'runtime-ts', 'src', 'cli.ts');
+
+function useTsRuntime(options = {}) {
+  if (options.useTs !== undefined) return options.useTs;
+  if (process.env.MUGI_RUNTIME_IMPL === 'ts') return true;
+  if (process.env.MUGI_RUNTIME_IMPL === 'python') return false;
+  return fs.existsSync(TS_CLI);
+}
 
 export function enqueueViaCli(payload, options = {}) {
-  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const useTs = useTsRuntime(options);
+  const runtimeDir = options.runtimeDir
+    ?? (useTs ? path.dirname(path.dirname(TS_CLI)) : DEFAULT_RUNTIME_DIR);
   const python = options.python ?? DEFAULT_PYTHON;
   const timeoutMs = options.timeoutMs ?? 30000;
   return new Promise((resolve, reject) => {
@@ -25,8 +37,8 @@ export function enqueueViaCli(payload, options = {}) {
     let stdout = '';
     let stderr = '';
     const child = spawn(
-      python,
-      ['-m', 'mugi_runtime.cli', 'enqueue-event'],
+      useTs ? process.execPath : python,
+      useTs ? [TS_CLI, 'enqueue-event'] : ['-m', 'mugi_runtime.cli', 'enqueue-event'],
       {
         cwd: runtimeDir,
         env: { ...process.env, PYTHONPATH: runtimeDir },
@@ -72,7 +84,9 @@ export function enqueueViaCli(payload, options = {}) {
 }
 
 export function runCliCommand(command, options = {}) {
-  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const useTs = useTsRuntime(options);
+  const runtimeDir = options.runtimeDir
+    ?? (useTs ? path.dirname(path.dirname(TS_CLI)) : DEFAULT_RUNTIME_DIR);
   const python = options.python ?? DEFAULT_PYTHON;
   const timeoutMs = options.timeoutMs ?? 30000;
   return new Promise((resolve, reject) => {
@@ -80,8 +94,8 @@ export function runCliCommand(command, options = {}) {
     let stdout = '';
     let stderr = '';
     const child = spawn(
-      python,
-      ['-m', 'mugi_runtime.cli', command],
+      useTs ? process.execPath : python,
+      useTs ? [TS_CLI, command] : ['-m', 'mugi_runtime.cli', command],
       {
         cwd: runtimeDir,
         env: { ...process.env, PYTHONPATH: runtimeDir },
@@ -122,7 +136,9 @@ export function runCliCommand(command, options = {}) {
 
 export function createStreamPlugin(ctx, options = {}) {
   const logger = options.logger ?? ctx.logger ?? console;
-  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const useTs = useTsRuntime(options);
+  const runtimeDir = options.runtimeDir
+    ?? (useTs ? path.dirname(path.dirname(TS_CLI)) : DEFAULT_RUNTIME_DIR);
   const python = options.python ?? DEFAULT_PYTHON;
   const host = options.host ?? process.env.MISSKEY_HOST;
   const token = options.token ?? process.env.MISSKEY_TOKEN;
@@ -133,11 +149,13 @@ export function createStreamPlugin(ctx, options = {}) {
   const enqueue = options.enqueue ?? ((payload) => enqueueViaCli(payload, {
     runtimeDir,
     python,
+    useTs,
     timeoutMs: options.enqueueTimeoutMs,
   }));
   const notifyCatchup = options.notifyCatchup ?? (() => runCliCommand('notify-catchup', {
     runtimeDir,
     python,
+    useTs,
     timeoutMs: options.catchupTimeoutMs,
   }));
   const stream = options.stream ?? createStream({

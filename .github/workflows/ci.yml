@@ -28,7 +28,19 @@ jobs:
       - run: node --test test/*.test.js
         working-directory: scheduler-plugin
       - run: node --test test/*.test.js
+        working-directory: stream-plugin
+      - run: node --test test/*.test.js
         working-directory: mugi-preset
+
+  runtime-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: node --test test/*.test.ts
+        working-directory: ts-runtime
 
   secrets:
     runs-on: ubuntu-latest

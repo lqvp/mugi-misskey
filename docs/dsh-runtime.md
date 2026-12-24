@@ -4,6 +4,12 @@
 
 Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。同じマシンの DSH Web ホストでは `stream-plugin` が Misskey の WebSocket ストリーミングも受信し、Webhook と並行して既存のキューへ投入します。
 
+## TypeScript runtime（現行）
+
+2026-12-25 に Python の `runtime/` を TypeScript へ移植し、本番の receiver / worker / scheduler / retention は `ts-runtime/` で動いています。Node 26 の TypeScript 実行と `node:sqlite` を使い、DSH は CLI（`dsh --profile mugi --json`）で呼びます。`mugi-receiver` / `mugi-worker` の systemd ユニットは Node で `ts-runtime/src/cli.ts` を起動します。
+
+`stream-plugin` と `scheduler-plugin` は、`~/mugi/runtime-ts/src/cli.ts` があれば Node の TypeScript CLI を呼びます。Python 版の `runtime/` はフォールバックとして残しています。切り戻すときは systemd ユニットを戻し、プラグインは `MUGI_RUNTIME_IMPL=python` で再読み込みします。詳しくは [ts-runtime/README.md](../ts-runtime/README.md) を参照してください。
+
 ## 構成
 
 ```
@@ -42,7 +48,7 @@ Misskey
           ├─ stream-plugin が streaming で即時処理
           └─ 切断中は 6 時間ごとの通知チェックで i/notifications から補完
 
-定期実行: scheduler-plugin → mugi_runtime.cli → 同じ SQLite キュー
+定期実行: scheduler-plugin → TS runtime CLI → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
 ブラウザ: mugi プロファイル → Playwright MCP → Chromium
 検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
@@ -63,7 +69,9 @@ Misskey
 | Durable Object の reaction streaming | `stream-plugin` で受信し、切断中は通知チェックで回収 |
 | Preflight スクリプト | `runtime/preflight/` にコピーし、`BOT_USERNAME` を環境変数にした |
 
-## 実装の要点
+## 実装の要点（TS runtime と Python フォールバックの対応）
+
+以下は Python 版のファイル名で説明しています。現行の本番は `ts-runtime/src/` の TypeScript 版で、`receiver.ts`、`worker.ts`、`events.ts`、`notify_scan.ts`、`scheduler.ts`、`retention.ts` などに対応します。Python 版はフォールバックとして同じ SQLite スキーマとキューを使います。
 
 - `mugi_runtime/receiver.py` は Misskey の Webhook を直接受け、`X-Misskey-Hook-Secret`、`server`、イベント種別を確認します。
 - `mugi_runtime/events.py` は Webhook と streaming で共通の preflight・gate・dedupe・enqueue を行います。`python3 -m mugi_runtime.cli enqueue-event` は stdin の 1 イベントを同じ経路でキューへ入れます。

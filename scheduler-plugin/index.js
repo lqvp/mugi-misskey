@@ -3,6 +3,7 @@
  * enqueue commands from the long-lived DSH Web host.
  */
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { dueCommands } from './lib/schedule.js';
 
@@ -11,11 +12,23 @@ export const name = 'mugi-scheduler-plugin';
 const DEFAULT_RUNTIME_DIR = process.env.MUGI_RUNTIME_DIR
   ?? path.join(process.env.HOME ?? '/home/m', 'mugi', 'runtime');
 const DEFAULT_PYTHON = process.env.MUGI_PYTHON ?? '/usr/bin/python3';
+const TS_CLI = process.env.MUGI_RUNTIME_TS_CLI
+  ?? path.join(process.env.HOME ?? '/home/m', 'mugi', 'runtime-ts', 'src', 'cli.ts');
+
+function useTsRuntime(options = {}) {
+  if (options.useTs !== undefined) return options.useTs;
+  if (options.python) return false;
+  if (process.env.MUGI_RUNTIME_IMPL === 'ts') return true;
+  if (process.env.MUGI_RUNTIME_IMPL === 'python') return false;
+  return fs.existsSync(TS_CLI);
+}
 
 export function createScheduler(ctx, options = {}) {
   const logger = options.logger ?? ctx.logger ?? console;
   const exec = options.execFile ?? execFile;
-  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const useTs = useTsRuntime(options);
+  const runtimeDir = options.runtimeDir
+    ?? (useTs ? path.dirname(path.dirname(TS_CLI)) : DEFAULT_RUNTIME_DIR);
   const python = options.python ?? DEFAULT_PYTHON;
   const lastFired = {};
   const running = new Set();
@@ -28,8 +41,8 @@ export function createScheduler(ctx, options = {}) {
     running.add(command);
     const started = Date.now();
     exec(
-      python,
-      ['-m', 'mugi_runtime.cli', command],
+      useTs ? process.execPath : python,
+      useTs ? [TS_CLI, command] : ['-m', 'mugi_runtime.cli', command],
       {
         cwd: runtimeDir,
         env: { ...process.env, PYTHONPATH: runtimeDir },

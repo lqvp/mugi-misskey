@@ -1,5 +1,7 @@
 # mugi-runtime
 
+この README は Python 版のフォールバック runtime を説明しています。現行の本番 runtime は TypeScript 版の [ts-runtime/README.md](../ts-runtime/README.md) です。Python 版は同じ SQLite スキーマと環境変数を使い、切り戻し用に残しています。
+
 Misskey の Webhook と WebSocket ストリーミングを受け取り、定期実行のジョブとあわせて DSH の headless エージェントに渡す小さなランタイムです。Devin の Automation・Bot セッション・`memory_sync` を、`mugi-memory` を残したまま置き換えます。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールを使います。Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
 
 Cloudflare Worker は使いません。常時起動しているマシンで receiver を動かし、Cloudflare Tunnel で `misskey.example.com` から届くようにします。
