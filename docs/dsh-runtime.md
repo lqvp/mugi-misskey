@@ -1,6 +1,6 @@
 # DSH ベースのランタイム（Devin Bots からの移植）
 
-2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。`mugi-memory`（Bot の記憶）と `mugi-misskey` の preflight・`PLAYBOOK.md` はそのまま使い、実行主体を DSH の headless エージェントに移しています。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行い、`mk.py` はフォールバックとして残しています。
+2026-12-24 に、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムへ置き換えました。`mugi-memory`（Bot の記憶）と `mugi-misskey` の preflight・`PLAYBOOK.md` はそのまま使い、実行主体を DSH の headless エージェントに移しています。Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行います。Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
 
 Cloudflare Worker は使いません。常時起動しているマシンで `mugi-runtime` を動かし、Misskey の Webhook を Cloudflare Tunnel（または Tailscale Funnel）で直接受けます。
 
@@ -317,6 +317,7 @@ token はサービスを再起動すると変わります。
 
 ## 参考
 
-- [Devin 時代のセットアップ](setup-with-devin.md)
-- [Automation のプロンプトと preflight](../automations/README.md)
 - [ランタイムの README](../runtime/README.md)
+- [Devin 時代の資料（アーカイブ）](../_archive/README.md)
+- [Devin 時代のセットアップ](../_archive/docs/setup-with-devin.md)
+- [Automation のプロンプトと preflight](../_archive/automations/README.md)
