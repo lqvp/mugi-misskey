@@ -37,6 +37,7 @@ Misskey
 
 定期実行: systemd timer → mugi-schedule → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
+検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
 ```
 
 ## Devin 時代との対応
@@ -72,6 +73,10 @@ DSH 0.3.0-rc.2 では、`--session-id` で保存済みセッションを再開�
 
 常時起動しているマシンがあるため、Webhook をそこで直接受ける方が構成を減らせます。Worker が行っていた処理のうち、secret の検証・相互フォローと日次上限・👀 ACK は receiver に移植しました。reaction の streaming だけは移植していません。Misskey は reaction を Webhook で送らないため、6 時間ごとの通知チェックで `i/notifications` から回収します。
 
+### 検索（RustXNG）
+
+`mugi` プロファイルには `dsh-rustxng` を入れ、`web.searchProvider` を `rustxng`、`fetchProvider` を `http` にしています。RustXNG は別プロセスで動かし、`baseUrl` で指定します。`web_search` は RustXNG 経由で動作し、`web_fetch` は HTTP のままです。`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が動くことを確認しました（2026-12-24）。
+
 ## 再現手順
 
 ### 1. 前提
@@ -98,6 +103,8 @@ dsh --profile mugi --from-default-profile headless --dump-config >/dev/null
 
 管理画面用に `web` プロファイルも作ります。雛形は `runtime/dsh/web-profile.patch.example.yml` にあります。`publicUrl` と `trustedHosts` は実際に公開するホスト名に合わせてください。
 
+検索に RustXNG を使う場合は、`mugi` プロファイルの `package.json` に `dsh-rustxng` を追加し、`dsh.profile.bundles` に `dsh-rustxng` を入れます（`runtime/dsh/mugi-profile.package.example.json`）。`cordis.patch.yml` には `runtime/dsh/mugi-profile.patch.example.yml` の `dsh-rustxng` と `web` を追加し、`baseUrl` を自分の RustXNG の URL にします。
+
 ### 3. 環境ファイルを置く
 
 `~/.config/mugi/` に次のファイルを 600 で置きます。
@@ -116,7 +123,7 @@ MUGI_PRIVILEGED_USERS={"owner-id":null,"delegated-id":"delegated.example"}
 MUGI_RATE_LIMIT_EXEMPT_USERS={"exempt-id":"exempt.example"}
 ```
 
-`MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。
+`MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。worker はこれらの env ファイルと `DSH_HOME` の `.credentials.yaml` / `profiles/*/` の設定を `mugi-memory/private/` に同期します。`mugi-memory` は非公開リポジトリです。
 
 ### 4. ランタイムを配置する
 
@@ -170,8 +177,8 @@ token はサービスを再起動すると変わります。
 ## バックアップ
 
 - `mugi-misskey` は、ランタイムのコード、systemd ユニット、DSH のプロファイル例、この手順書のバックアップです。
-- `mugi-memory` は、Bot の記憶のバックアップです。worker が実行のたびに commit / push します。
-- 実際のホスト名、ユーザー ID、トークンはリポジトリに置かず、環境ファイルと非公開のメモリに置きます。
+- `mugi-memory` は、Bot の記憶と `private/` の機密情報のバックアップです。worker が実行のたびに commit / push します。
+- `private/env/` には `~/.config/mugi/*.env`、`private/dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。`mugi-misskey` には実値を置きません。
 
 ## 制約
 

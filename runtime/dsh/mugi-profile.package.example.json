@@ -1,0 +1,16 @@
+{
+  "name": "dsh-profile-mugi",
+  "private": true,
+  "dependencies": {
+    "dsh-rustxng": "github:kgmkm/dsh-rustxng"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-headless",
+        "dsh-rustxng"
+      ]
+    }
+  }
+}
