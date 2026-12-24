@@ -12,7 +12,7 @@ Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` �
 
 ## DSH ベースの実行
 
-2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行する構成です。`scheduler-plugin/` は DSH の HMR でホットリロードできる対象です。`mugi-preset/` を web プロファイルに入れると、DSH のエージェントモードで「むぎ」プリセットを選べます。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の資料は [_archive/](_archive/) に移動しました。現在の構成では使いません。
+2026-12-24 から、Devin Bots の Automation・Bot セッション・`memory_sync` を DSH ベースのランタイムに置き換えました。Webhook で届いたメンション・返信・引用は返信ツリー単位の DSH セッションで処理し、同じスレッドの続きは同じセッションを再開します。通知チェックも返信ツリーごとのジョブに分けます。通知・巡回のスケジュールは `scheduler-plugin/` が DSH Web ホストから実行する構成です。`stream-plugin/` は同じ Web ホストで Misskey の WebSocket ストリーミングを受信し、Webhook と並行して既存のキューへ投入します。`scheduler-plugin/` と `stream-plugin/` は DSH の HMR でホットリロードできる対象です。`mugi-preset/` を web プロファイルに入れると、DSH のエージェントモードで「むぎ」プリセットを選べます。むぎはオーナーの明示指示で自身のハーネス（ランタイム、DSH プラグイン、`mugi` プロファイル、公開ミラー）を編集できます。構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md)、実装は [runtime/](runtime/) と [plugin/](plugin/) です。Devin 時代の資料は [_archive/](_archive/) に移動しました。現在の構成では使いません。
 
 ### DSH プラグイン（Misskey 操作）
 
@@ -26,6 +26,7 @@ Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` �
 runtime/               DSH ベースのランタイム（receiver / worker / scheduler / systemd / DSH プロファイル例）
 plugin/                Misskey 操作の DSH プラグイン（mugi_* ツール）
 scheduler-plugin/      通知・巡回のスケジューラ
+stream-plugin/         Misskey WebSocket ストリーミングの受信プラグイン
 mugi-preset/           DSH のエージェントプリセット
 social/                交流ルール（PLAYBOOK.md）と状態ファイルのひな形
 docs/dsh-runtime.md    DSH 構成の説明
@@ -38,6 +39,7 @@ _archive/              Devin 時代の資料（現在は使わない）
 cd runtime && PYTHONPATH=. python3 -m unittest discover -s tests
 cd plugin && node --test test/*.test.js
 cd scheduler-plugin && node --test test/*.test.js
+cd stream-plugin && node --test test/*.test.js
 cd mugi-preset && node --test test/*.test.js
 ```
 

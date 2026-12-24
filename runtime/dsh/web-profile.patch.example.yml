@@ -85,6 +85,7 @@
   config:
     root:
       - /home/mugi/mugi-misskey/scheduler-plugin
+      - /home/mugi/mugi-misskey/stream-plugin
 
 - insert:
     - id: llm-pi-ai-sarashina
