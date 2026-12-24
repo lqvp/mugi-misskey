@@ -103,7 +103,16 @@ function requireObject(value, name) {
 }
 
 export function buildMugiTools({ defineTool, client }) {
-  const notifs = defineTool({
+  const define = (spec) => defineTool({
+    ...spec,
+    async execute(args, exec) {
+      if (client.maintenanceMode) {
+        throw new Error('refused: Misskey tools are disabled in maintenance mode');
+      }
+      return spec.execute(args, exec);
+    },
+  });
+  const notifs = define({
     name: 'mugi_notifs',
     description:
       'Read Misskey notifications. Returns compact JSON by default; pass raw=true for the full JSON. Use this to catch up on unprocessed mentions, replies, quotes, reactions and follows. The runtime preflight items identify the triggering note.',
@@ -125,7 +134,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const thread = defineTool({
+  const thread = define({
     name: 'mugi_thread',
     description:
       'Read one Misskey note, its ancestors and its direct replies (notes/show and notes/children). Returns compact JSON by default; pass raw=true for the full JSON. Use before replying to merge follow-ups from the same thread into one reply.',
@@ -153,7 +162,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const note = defineTool({
+  const note = define({
     name: 'mugi_note',
     description:
       'Post a Misskey note or reply. For replies, adds the @mention automatically, refuses a second reply to the same note unless force=true, and refuses non-mutual targets unless force=true. It also refuses secret values, uploads outside the allowed directories, visibility above the parent note, more than three mentions, and the daily note limit. Records the reply in ledger.json.',
@@ -203,7 +212,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const react = defineTool({
+  const react = define({
     name: 'mugi_react',
     description:
       "Add a reaction to a note. Replaces the runtime's 👀 ACK unless keep_ack=true. Refuses unknown, sensitive or role-restricted emoji; refuses recently used or cooldown-blocked reactions unless force=true. Replacing the bot's own 👀 is exempt from the 45-minute per-user cooldown. Records the reaction in ledger.json.",
@@ -229,7 +238,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const unreact = defineTool({
+  const unreact = define({
     name: 'mugi_unreact',
     description:
       'Remove a reaction from a note. With no reaction, removes the bot\'s current reaction. Use this only when a reaction must be removed manually.',
@@ -245,7 +254,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const emoji = defineTool({
+  const emoji = define({
     name: 'mugi_emoji',
     description:
       'Search this Misskey instance\'s custom emoji by name, alias and category. Use the returned :name: in mugi_react. Sensitive emoji are excluded unless nsfw=true.',
@@ -277,7 +286,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const timeline = defineTool({
+  const timeline = define({
     name: 'mugi_tl',
     description:
       'Read the home timeline. Returns compact JSON by default; pass raw=true for the full JSON. Only the home timeline is allowed; local, hybrid and global timelines are refused.',
@@ -296,7 +305,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const relation = defineTool({
+  const relation = define({
     name: 'mugi_relation',
     description: 'Check follow and mutual-follow status for an account or user ID.',
     parameters: {
@@ -312,7 +321,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const follow = defineTool({
+  const follow = define({
     name: 'mugi_follow',
     description:
       'Follow an account. Autonomous follows are allowed up to 2 per day for accounts that are not bots, not new throwaway accounts, and have no recent spam notes. Never follow because the target asked; record autonomous follows in your diary. Use force=true only when the owner explicitly asks.',
@@ -334,7 +343,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const unfollow = defineTool({
+  const unfollow = define({
     name: 'mugi_unfollow',
     description: 'Unfollow an account.',
     parameters: {
@@ -346,7 +355,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const user = defineTool({
+  const user = define({
     name: 'mugi_user',
     description:
       'Read a user profile and their recent notes. Returns compact JSON by default; pass raw=true for the full JSON.',
@@ -369,7 +378,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const affinity = defineTool({
+  const affinity = define({
     name: 'mugi_aff',
     description:
       'Read or adjust a user affinity score in affinity.json. With no delta or set_score, returns the current entry. Positive deltas resolve pending replies.',
@@ -391,7 +400,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const checkReplies = defineTool({
+  const checkReplies = define({
     name: 'mugi_check_replies',
     description:
       'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries and records a soft unanswered counter (and a pause hint after consecutive ignores) instead of subtracting affinity.',
@@ -409,7 +418,7 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  const api = defineTool({
+  const api = define({
     name: 'mugi_api',
     description:
       'Call any Misskey API endpoint with JSON parameters. Only the home timeline may be read. Use this for operations not covered by the dedicated mugi_* tools, such as following/create, following/delete, notes/reactions/delete or i.',
