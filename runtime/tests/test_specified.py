@@ -7,12 +7,12 @@ from mugi_runtime import config, misskey_api, specified
 from mugi_runtime.store import JobStore
 
 
-def item(visibility="specified", note_type="mention"):
+def item(visibility="specified", note_type="mention", note_id="note1"):
     return {
-        "id": "note:note1",
+        "id": f"note:{note_id}",
         "type": note_type,
         "visibility": visibility,
-        "note_id": "note1",
+        "note_id": note_id,
         "actor_id": "actor1",
     }
 
@@ -46,6 +46,12 @@ class SpecifiedTests(unittest.TestCase):
 
     def test_fixed_reply_is_specified_and_deduplicated(self):
         self.assertTrue(specified.handle_item(self.store, item()))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_non_owner_fixed_replies_are_rate_limited(self):
+        with mock.patch.object(config, "FIXED_REPLY_DAILY_LIMIT", 1):
+            self.assertTrue(specified.handle_item(self.store, item(note_id="note1")))
+            self.assertTrue(specified.handle_item(self.store, item(note_id="note2")))
         self.assertEqual(len(self.calls), 1)
         endpoint, params = self.calls[0]
         self.assertEqual(endpoint, "notes/create")

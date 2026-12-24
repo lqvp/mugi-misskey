@@ -73,6 +73,7 @@ test('createStream subscribes to main and enqueues notifications', async () => {
   }
   const statuses = [];
   const enqueued = [];
+  const opens = [];
   const stream = createStream({
     WebSocketImpl: FakeWebSocket,
     host: HOST,
@@ -83,6 +84,7 @@ test('createStream subscribes to main and enqueues notifications', async () => {
     },
     logger: { info() {}, warn() {}, error() {} },
     onStatus: (update) => statuses.push(update),
+    onOpen: (update) => opens.push(update),
     setTimeoutFn: () => ({ unref() {} }),
     clearTimeoutFn: () => {},
   });
@@ -94,6 +96,7 @@ test('createStream subscribes to main and enqueues notifications', async () => {
   ]);
   assert.equal(stream.getState().connected, true);
   assert.equal(statuses.some((update) => update.connected === true), true);
+  assert.deepEqual(opens, [{ connected: true }]);
 
   FakeWebSocket.last.onmessage({
     data: JSON.stringify({

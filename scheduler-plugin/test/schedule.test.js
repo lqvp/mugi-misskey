@@ -41,6 +41,14 @@ test('memory-organize fires at 03:30 JST every day', () => {
   assert.deepEqual(due, [{ command: 'memory-organize', key: '2026-12-25T03:30' }]);
 });
 
+test('prune fires at 03:00 JST every day', () => {
+  const due = dueCommands(new Date('2026-12-24T18:00:00Z'), {});
+  assert.deepEqual(
+    due.map((item) => item.command),
+    ['wander', 'prune'],
+  );
+});
+
 test('self-improve fires every day at 04:00 JST', () => {
   const due = dueCommands(new Date('2026-12-24T19:00:00Z'), {});
   assert.deepEqual(

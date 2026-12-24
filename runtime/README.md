@@ -49,7 +49,7 @@ Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保�
 `stream-plugin/` は `web` プロファイルの常駐ホストで Misskey の streaming `main` チャンネルに接続し、`notification` イベントを既存の runtime キューへ投入します。Webhook の receiver と並行して動かし、同じイベントは `webhook:<item>` の dedupe key で二重登録を防ぎます。
 
 - 接続先は `wss://{MISSKEY_HOST}/streaming?i={MISSKEY_TOKEN}`、購読は `main` チャンネルです。`mention` / `reply` / `quote` / `renote` / `follow` / `reaction` の通知を Webhook と同じ payload に変換し、`python3 -m mugi_runtime.cli enqueue-event` に渡します。
-- 再接続は指数バックオフで行います。streaming には再送がないため、既存の `notify` ポーリング（6時間ごと）を catch-up として残します。
+- 再接続は指数バックオフで行います。streaming には再送がないため、接続時に `python3 -m mugi_runtime.cli notify-catchup` を実行し、10 分に1回のレート制限つきで通知を catch-up します（`MUGI_NOTIFY_CATCHUP_SECONDS` で変更可能）。既存の `notify` ポーリング（6時間ごと）も残します。
 - 接続状態は `~/.local/state/mugi/stream_status.json` に書き、`/health` の `stream_connected`、`stream_last_event_at`、`stream_last_error_at` で確認できます。
 - Webhook と並行運用して安定したあと、Cloudflare Tunnel の `/mugi` ingress、`MUGI_HOOK_SECRET`、`mugi-receiver.service` を停止する計画です。`/health` は receiver が提供しているため、停止前に stream-plugin か別の localhost サービスへ移します。
 - インストールは `DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-misskey/stream-plugin`、反映は `mugi-dsh-web.service` の再起動です。
@@ -61,8 +61,18 @@ Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保�
 - Webhook / streaming の event 経路と、notify から worker に入ったジョブの両方で止めます。`_prepare_job` の 👀 ACK より前に処理するため、リアクションは実行しません。
 - `specified` の reaction / follow 通知は固定文も送らず、エージェントにも渡さずに捨てます。
 - 固定返信は `fixed_replies` テーブルで重複を防ぎ、Webhook・streaming・notify のどこから同じ DM が来ても1回だけ返します。送信に失敗したときは claim を解放し、LLM には渡しません。
+- 非オーナーの固定返信は1ユーザー1日3回まで（`MUGI_FIXED_REPLY_DAILY_LIMIT`）です。上限を超えた DM には固定文を返さず、LLM もリアクションも実行しません。オーナーは制限しません。
 - 固定拒否は相互フォロー確認のゲートより前に動くため、オーナー以外の非相互ユーザーの DM にも固定文を返します。オーナーの specified はゲートと通常のフローに任せます。固定文の送信に失敗しても LLM は呼びません。
 - 固定文は `runtime/mugi_runtime/specified.py` にあり、モデルやプロンプトの変更では変わりません。
+
+## データの retention
+
+`scheduler-plugin` が毎日 03:00 JST に `python3 -m mugi_runtime.cli prune` を実行します。CLI から手動でも実行できます。
+
+- `done` ジョブは 30 日、`failed` ジョブは 90 日を過ぎたものを削除します。ただし `sync_status = 'failed'` のジョブは memory sync の再試行対象なので残します。
+- `fixed_replies` と日次カウント（`rate_limits` / `fixed_reply_limits`）は 30 日を過ぎたものを削除します。
+- `~/.local/state/mugi/reports/*.md` は 30 日を過ぎたものを削除します。
+- 日数は `MUGI_RETENTION_DONE_DAYS`、`MUGI_RETENTION_FAILED_DAYS`、`MUGI_RETENTION_REPORT_DAYS` で変えられます。
 
 ## DSH プラグイン（Misskey 操作）
 
@@ -222,6 +232,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 | `mugi_runtime/receiver.py` | Misskey の POST を受け、ゲートと preflight を通してキューに入れる |
 | `mugi_runtime/events.py` | Webhook と streaming で共通の preflight・gate・dedupe・enqueue を行う |
 | `mugi_runtime/specified.py` | specified の DM を LLM なしで固定拒否し、固定返信の重複を防ぐ |
+| `mugi_runtime/retention.py` | 古いジョブ、レート制限、固定返信 claim、レポートを削除する |
 | `mugi_runtime/gate.py` | 相互フォロー確認と 1 日 10 件の上限（Devin 時代の Worker から移植） |
 | `mugi_runtime/misskey_api.py` | `users/relation` と `notes/reactions/create` の呼び出し |
 | `mugi_runtime/worker.py` | キューを 1 件ずつ処理し、DSH を呼び、memory を同期する。返信ジョブ完了を先に確定し、同期失敗はアイドル時に再試行する |
@@ -238,7 +249,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 | `systemd/` | receiver・worker・定期実行のユーザーユニット |
 | `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng` の例 |
 | `../plugin/` | Misskey 操作を提供する DSH プラグイン（`mugi_*` ツール） |
-| `../scheduler-plugin/` | 通知・巡回のスケジュールを DSH Web ホストから実行するプラグイン |
+| `../scheduler-plugin/` | 通知・巡回・メンテナンス・prune のスケジュールを DSH Web ホストから実行するプラグイン |
 | `../stream-plugin/` | Misskey streaming `main` を受信し、runtime の `enqueue-event` へ渡すプラグイン |
 | `../mugi-preset/` | Web プロファイルのむぎ専用エージェントプリセット |
 

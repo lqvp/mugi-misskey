@@ -54,6 +54,12 @@ class JobStore:
               dedupe_key TEXT PRIMARY KEY,
               created_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS fixed_reply_limits (
+              day TEXT NOT NULL,
+              user_id TEXT NOT NULL,
+              count INTEGER NOT NULL,
+              PRIMARY KEY(day, user_id)
+            );
             """
         )
         columns = {
@@ -147,6 +153,70 @@ class JobStore:
                 (dedupe_key,),
             )
             self._conn.commit()
+
+    def take_fixed_reply_slot(self, day: str, user_id: str, limit: int) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT count FROM fixed_reply_limits WHERE day = ? AND user_id = ?",
+                (day, user_id),
+            ).fetchone()
+            if limit > 0 and row is not None and int(row["count"]) >= limit:
+                return False
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO fixed_reply_limits(day, user_id, count) VALUES(?, ?, 1)",
+                    (day, user_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE fixed_reply_limits SET count = count + 1 "
+                    "WHERE day = ? AND user_id = ?",
+                    (day, user_id),
+                )
+            self._conn.commit()
+            return True
+
+    def prune(
+        self,
+        *,
+        done_before: float,
+        failed_before: float,
+        claim_before: float,
+        day_before: str,
+    ) -> dict[str, int]:
+        with self._lock:
+            done = self._conn.execute(
+                "DELETE FROM jobs WHERE status = 'done' "
+                "AND COALESCE(finished_at, created_at) < ? "
+                "AND (sync_status IS NULL OR sync_status != 'failed')",
+                (done_before,),
+            ).rowcount
+            failed = self._conn.execute(
+                "DELETE FROM jobs WHERE status = 'failed' "
+                "AND COALESCE(finished_at, created_at) < ? "
+                "AND (sync_status IS NULL OR sync_status != 'failed')",
+                (failed_before,),
+            ).rowcount
+            fixed = self._conn.execute(
+                "DELETE FROM fixed_replies WHERE created_at < ?",
+                (claim_before,),
+            ).rowcount
+            rate = self._conn.execute(
+                "DELETE FROM rate_limits WHERE day < ?",
+                (day_before,),
+            ).rowcount
+            fixed_rate = self._conn.execute(
+                "DELETE FROM fixed_reply_limits WHERE day < ?",
+                (day_before,),
+            ).rowcount
+            self._conn.commit()
+            return {
+                "jobs_done": int(done),
+                "jobs_failed": int(failed),
+                "fixed_replies": int(fixed),
+                "rate_limits": int(rate),
+                "fixed_reply_limits": int(fixed_rate),
+            }
 
     def list_jobs(self, status: str | None = None) -> list[dict[str, Any]]:
         with self._lock:

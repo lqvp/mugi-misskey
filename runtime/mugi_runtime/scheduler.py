@@ -50,6 +50,28 @@ def enqueue_notify(now=None) -> str:
     return result
 
 
+def enqueue_notify_catchup(now=None) -> str:
+    now = now or config.jst_now()
+    now_ts = now.timestamp()
+    state = _read_json(config.NOTIFY_CATCHUP_PATH)
+    last = state.get("last_at")
+    if (
+        isinstance(last, (int, float))
+        and now_ts - last < config.NOTIFY_CATCHUP_SECONDS
+    ):
+        LOG.info("notify catch-up skipped: within interval")
+        return "skipped"
+    slot = f"catchup:{now.strftime('%Y-%m-%dT%H:%M')}"
+    job_store = store.JobStore(config.DB_PATH)
+    try:
+        result = notify_scan.dispatch_notify(job_store, slot=slot, now=now)
+    finally:
+        job_store.close()
+    _write_json_atomic(config.NOTIFY_CATCHUP_PATH, {"last_at": now_ts})
+    LOG.info("notify catch-up slot=%s result=%s", slot, result)
+    return result
+
+
 def enqueue_wander(now=None) -> str:
     now = now or config.jst_now()
     if now.hour < 9 or now.hour > 23:
@@ -111,6 +133,12 @@ def main_notify() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config.ensure_state_dirs()
     enqueue_notify()
+
+
+def main_notify_catchup() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    config.ensure_state_dirs()
+    enqueue_notify_catchup()
 
 
 def main_wander() -> None:

@@ -106,6 +106,7 @@ export function createStream(options = {}) {
   const enqueue = options.enqueue;
   const logger = options.logger ?? console;
   const onStatus = options.onStatus ?? (() => {});
+  const onOpen = options.onOpen ?? (() => {});
   const reconnectBaseMs = options.reconnectBaseMs ?? 1000;
   const reconnectMaxMs = options.reconnectMaxMs ?? 60000;
   const setTimeoutFn = options.setTimeoutFn ?? setTimeout;
@@ -212,6 +213,11 @@ export function createStream(options = {}) {
       }
       onStatus({ connected: true });
       logger.info?.('mugi-stream: connected');
+      try {
+        onOpen({ connected: true });
+      } catch (error) {
+        logger.warn?.(`mugi-stream: open callback failed: ${error?.message ?? error}`);
+      }
     };
     ws.onmessage = (event) => {
       if (socket !== ws) return;

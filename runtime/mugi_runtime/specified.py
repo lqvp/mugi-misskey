@@ -66,6 +66,14 @@ def handle_item(job_store: Any, item: dict[str, Any], source: str = "event") -> 
     if not job_store.claim_fixed_reply(key):
         LOG.info("specified duplicate source=%s", source)
         return True
+    day = config.jst_now().date().isoformat()
+    if not job_store.take_fixed_reply_slot(
+        day,
+        item.get("actor_id"),
+        config.FIXED_REPLY_DAILY_LIMIT,
+    ):
+        LOG.info("specified rate limited source=%s", source)
+        return True
 
     try:
         misskey_api.api("notes/create", payload)

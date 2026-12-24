@@ -64,6 +64,7 @@ NOTIFY_STATE_PATH = STATE_DIR / "notify_state.json"
 NOTIFY_SCAN_PATH = STATE_DIR / "notify_scan.json"
 NOTIFY_RETRY_PATH = STATE_DIR / "notify_retry.json"
 NOTIFY_DEAD_LETTER_PATH = STATE_DIR / "notify_dead_letter.json"
+NOTIFY_CATCHUP_PATH = STATE_DIR / "notify_catchup.json"
 SYNC_STATE_PATH = STATE_DIR / "sync_state.json"
 STREAM_STATUS_PATH = STATE_DIR / "stream_status.json"
 SESSION_FILE = STATE_DIR / "session_id"
@@ -75,6 +76,15 @@ WANDER_CIRCUIT_WINDOW_SECONDS = int(
 )
 WANDER_DAILY_JOB_LIMIT = int(os.environ.get("MUGI_WANDER_DAILY_JOB_LIMIT", "200"))
 SYNC_RETRY_SECONDS = int(os.environ.get("MUGI_SYNC_RETRY_SECONDS", "60"))
+NOTIFY_CATCHUP_SECONDS = int(
+    os.environ.get("MUGI_NOTIFY_CATCHUP_SECONDS", "600")
+)
+FIXED_REPLY_DAILY_LIMIT = int(
+    os.environ.get("MUGI_FIXED_REPLY_DAILY_LIMIT", "3")
+)
+RETENTION_DONE_DAYS = int(os.environ.get("MUGI_RETENTION_DONE_DAYS", "30"))
+RETENTION_FAILED_DAYS = int(os.environ.get("MUGI_RETENTION_FAILED_DAYS", "90"))
+RETENTION_REPORT_DAYS = int(os.environ.get("MUGI_RETENTION_REPORT_DAYS", "30"))
 WANDER_RECENT_LIMIT = int(os.environ.get("MUGI_WANDER_RECENT_LIMIT", "200"))
 SELF_IMPROVE_TIMEOUT_SECONDS = int(
     os.environ.get("MUGI_SELF_IMPROVE_TIMEOUT", "1800")

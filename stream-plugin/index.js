@@ -71,6 +71,55 @@ export function enqueueViaCli(payload, options = {}) {
   });
 }
 
+export function runCliCommand(command, options = {}) {
+  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  const python = options.python ?? DEFAULT_PYTHON;
+  const timeoutMs = options.timeoutMs ?? 30000;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(
+      python,
+      ['-m', 'mugi_runtime.cli', command],
+      {
+        cwd: runtimeDir,
+        env: { ...process.env, PYTHONPATH: runtimeDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+      finish(reject, new Error(`${command} timed out`));
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => finish(reject, error));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        const detail = stderr ? `: ${String(stderr).trim()}` : '';
+        finish(reject, new Error(`${command} exited with ${code}${detail}`));
+        return;
+      }
+      finish(resolve, stdout.trim());
+    });
+  });
+}
+
 export function createStreamPlugin(ctx, options = {}) {
   const logger = options.logger ?? ctx.logger ?? console;
   const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
@@ -86,12 +135,27 @@ export function createStreamPlugin(ctx, options = {}) {
     python,
     timeoutMs: options.enqueueTimeoutMs,
   }));
+  const notifyCatchup = options.notifyCatchup ?? (() => runCliCommand('notify-catchup', {
+    runtimeDir,
+    python,
+    timeoutMs: options.catchupTimeoutMs,
+  }));
   const stream = options.stream ?? createStream({
     host,
     token,
     enqueue,
     logger,
     onStatus: (update) => status.onStatus(update),
+    onOpen: options.onOpen ?? (() => {
+      Promise.resolve()
+        .then(() => notifyCatchup())
+        .then((output) => {
+          logger.info?.(`mugi-stream: notify catch-up finished${output ? `: ${output}` : ''}`);
+        })
+        .catch((error) => {
+          logger.warn?.(`mugi-stream: notify catch-up failed: ${error?.message ?? error}`);
+        });
+    }),
     ...(options.streamOptions ?? {}),
   });
   return {

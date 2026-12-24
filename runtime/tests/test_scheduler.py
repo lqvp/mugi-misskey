@@ -19,6 +19,7 @@ class SchedulerTests(unittest.TestCase):
             mock.patch.object(config, "STATE_DIR", self.root),
             mock.patch.object(config, "DB_PATH", self.root / "jobs.sqlite3"),
             mock.patch.object(config, "NOTIFY_STATE_PATH", self.root / "notify_state.json"),
+            mock.patch.object(config, "NOTIFY_CATCHUP_PATH", self.root / "notify_catchup.json"),
             mock.patch.object(config, "WANDER_STATE_PATH", self.root / "wander_state.json"),
         ]
         for patch in self.patches:
@@ -47,6 +48,16 @@ class SchedulerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 scheduler.enqueue_notify(now)
         self.assertFalse(config.NOTIFY_STATE_PATH.exists())
+
+    def test_notify_catchup_is_rate_limited(self):
+        now = datetime(2026, 12, 24, 0, 17, tzinfo=config.JST)
+        with mock.patch.object(
+            scheduler.notify_scan, "dispatch_notify", return_value="queued:1"
+        ) as dispatch:
+            self.assertEqual(scheduler.enqueue_notify_catchup(now), "queued:1")
+            self.assertEqual(scheduler.enqueue_notify_catchup(now), "skipped")
+        dispatch.assert_called_once()
+        self.assertTrue(dispatch.call_args.kwargs["slot"].startswith("catchup:"))
 
     def test_wander_skips_outside_hours(self):
         now = datetime(2026, 12, 24, 8, 0, tzinfo=config.JST)
