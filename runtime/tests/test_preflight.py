@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mugi_runtime import config, preflight
+from mugi_runtime import config, misskey_api, preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,8 +19,19 @@ class PreflightTests(unittest.TestCase):
         self.patch.start()
         self.bot_patch = mock.patch.object(config, "BOT_USERNAME", "examplebot")
         self.bot_patch.start()
+        self.notes = {}
+
+        def fake_api(endpoint, params, timeout=5):
+            if endpoint == "notes/show":
+                note_id = params["noteId"]
+                return self.notes.get(note_id, {"id": note_id, "replyId": None})
+            raise AssertionError(f"unexpected endpoint: {endpoint}")
+
+        self.api_patch = mock.patch.object(misskey_api, "api", side_effect=fake_api)
+        self.api_patch.start()
 
     def tearDown(self):
+        self.api_patch.stop()
         self.patch.stop()
         self.bot_patch.stop()
 
@@ -33,6 +44,69 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(out["run"])
         self.assertEqual(out["items"][0]["id"], "note:note1")
         self.assertEqual(out["items"][0]["type"], "mention")
+
+    def test_reply_tree_root_is_resolved(self):
+        self.notes = {
+            "note1": {"id": "note1", "replyId": "note2"},
+            "note2": {"id": "note2", "replyId": "note3"},
+            "note3": {"id": "note3"},
+        }
+        payload = {
+            "type": "reply",
+            "body": {
+                "note": {
+                    "id": "note1",
+                    "replyId": "note2",
+                    "text": "hi",
+                    "user": note_actor(),
+                }
+            },
+        }
+        out = preflight.run_webhook(payload)
+        self.assertTrue(out["run"])
+        self.assertEqual(out["items"][0]["thread_root_id"], "note3")
+
+    def test_top_level_note_is_its_own_thread_root(self):
+        payload = {
+            "type": "mention",
+            "body": {"note": {"id": "note1", "text": "hi", "user": note_actor()}},
+        }
+        out = preflight.run_webhook(payload)
+        self.assertEqual(out["items"][0]["thread_root_id"], "note1")
+
+    def test_thread_root_lookup_failure_falls_back_to_the_note(self):
+        payload = {
+            "type": "mention",
+            "body": {"note": {"id": "note1", "text": "hi", "user": note_actor()}},
+        }
+        with mock.patch.object(
+            misskey_api,
+            "api",
+            side_effect=misskey_api.MisskeyApiError("notes/show failed"),
+        ):
+            out = preflight.run_webhook(payload)
+        self.assertTrue(out["run"])
+        self.assertEqual(out["items"][0]["thread_root_id"], "note1")
+
+    def test_thread_root_cycle_is_bounded(self):
+        self.notes = {
+            "note1": {"id": "note1", "replyId": "note2"},
+            "note2": {"id": "note2", "replyId": "note1"},
+        }
+        payload = {
+            "type": "reply",
+            "body": {
+                "note": {
+                    "id": "note1",
+                    "replyId": "note2",
+                    "text": "hi",
+                    "user": note_actor(),
+                }
+            },
+        }
+        out = preflight.run_webhook(payload)
+        self.assertTrue(out["run"])
+        self.assertIn(out["items"][0]["thread_root_id"], {"note1", "note2"})
 
     def test_mention_from_bot_is_rejected(self):
         payload = {

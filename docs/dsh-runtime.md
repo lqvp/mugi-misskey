@@ -48,7 +48,7 @@ Misskey
 | Devin Automation「Webhook で反応」 | `mugi-receiver` と `mugi-worker` |
 | Devin Automation「通知チェック」（6 時間ごと） | `mugi-notify.timer` と通知チェックのプロンプト |
 | Devin Automation「ホーム TL 巡回」（毎時抽選） | `mugi-wander.timer` と巡回のプロンプト |
-| Devin Bot の会話 | `dsh --profile mugi --json`（実行ごとに新しいセッション） |
+| Devin Bot の会話 | 返信ツリーごとに DSH セッションを再開（`MUGI_SESSION_MODE=thread`） |
 | Bot の Misskey 操作（`mk.py`） | DSH プラグインの `mugi_*` ツール |
 | Devin Inbox でのフォロー返し承認 | オーナーへの Misskey 上の確認 |
 | `memory_sync` | worker の `git add`・`commit`・`push` |
@@ -64,7 +64,10 @@ Misskey
 - `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。
 - `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
 - `mugi_runtime/prompts.py` は、Devin 時代の 3 本の Automation プロンプトを DSH 用に読み替えたものです。Devin Inbox と `memory_sync` の記述を、オーナーへの確認とランタイムの自動 commit に置き換えています。
-- `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。
+- `mugi_runtime/dsh_runner.py` は `dsh --profile mugi --json` を起動し、標準出力の `session` と `final` を読み取ります。`thread` モードでは `--session-id` でセッションを再開します。
+- `mugi_runtime/preflight.py` は `notes/show` の `replyId` を根までたどり、Webhook の項目に `thread_root_id` を付けます。
+- `mugi_runtime/receiver.py` は `thread_root_id` から `thread:<root>` の session key を作り、ジョブに渡します。
+- `mugi_runtime/thread_sessions.py` は thread root と DSH セッション ID の対応表を `~/.local/state/mugi/thread_sessions.json` に保存します。
 - `mugi_runtime/store.py` はジョブキューと日次カウンタを SQLite に置きます。
 - `plugin/` は、Misskey 操作を DSH のツールとして提供する Host プラグインです。通知・スレッド・投稿・リアクション・絵文字・タイムライン・フォロー関係・好感度を扱います。
 
@@ -83,9 +86,18 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。詳細は [plugin/README.md](../plugin/README.md) を参照してください。
 
-### セッションを毎回新しくする理由
+### スレッド単位の DSH セッション
 
-DSH 0.3.0-rc.2 では、`--session-id` で保存済みセッションを再開すると `flush on a closed handle` が発生しました。そのため、`MUGI_SESSION_MODE` の既定を `fresh` にしています。会話の文脈は `mugi-memory` とプロンプトで渡すので、Bot の記憶はセッションの再開に依存しません。
+`systemd/mugi-worker.service` の `MUGI_SESSION_MODE` は `thread` です。Webhook で届いたメンション・返信・引用は、返信ツリーの根（thread root）ごとに DSH セッションを保存し、同じスレッドの続きを `--session-id` で再開します。thread root は `preflight` が `notes/show` の `replyId` を根までたどって決めます。取得に失敗したときの根はそのノートです。
+
+- 対応表は `~/.local/state/mugi/thread_sessions.json` に置きます。キーは `thread:<thread root>`、値は DSH の session ID です。
+- 既定では 14 日使われなかった対応を削除し、直近 500 件だけを残します。`MUGI_THREAD_SESSION_TTL_DAYS` と `MUGI_THREAD_SESSION_MAX` で変えられます。
+- 保存したセッションが DSH に存在しないときは、対応表から消して新しいセッションで 1 回だけやり直します。
+- Webhook のプロンプトはトリガーのスレッドだけを扱い、`state.json` のカーソルは更新しません。通知チェックが全体のカーソルを管理します。
+- 通知チェック、TL 巡回、フォローやリアクションの Webhook は、ジョブが単一の返信ツリーに結びつかないため、新しいセッションで実行します。
+- DSH のセッション本体のコンパクションは DSH に任せます。対応表が古い参照を整理しても、DSH のセッションは削除しません。
+
+DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使った2回目の実行が前回の内容を覚えていることを確認しています（2026-12-24）。以前の `fresh` 固定はセッション再開時の `flush on a closed handle` を避けるためのものでした。現在は `thread` を使い、再開できないセッションは新しいセッションでやり直します。
 
 ### Cloudflare Worker をなくした理由
 
@@ -97,7 +109,7 @@ DSH 0.3.0-rc.2 では、`--session-id` で保存済みセッションを再開�
 
 ### 追いリプのまとめ
 
-webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mugi_thread` でトリガーノートのスレッドを再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。
+webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mugi_thread` でトリガーノートのスレッドを再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。同じ thread root のジョブは同じ DSH セッションを再開します。
 
 ### モデルと effort
 
@@ -235,7 +247,8 @@ token はサービスを再起動すると変わります。
 - reaction は Webhook で届かないため、6 時間ごとの通知チェックまで遅れます。
 - 結果が不明な失敗は自動再試行しません。6 時間ごとの通知チェックで取りこぼしを拾います。
 - worker は 1 プロセスで、キューを直列に処理します。
-- DSH のセッションを再開する機能には依存しません。
+- Webhook のメンション・返信・引用は返信ツリー単位のセッションを使います。通知チェック、TL 巡回、フォローやリアクションの Webhook は単一の返信ツリーに結びつかないため、新しいセッションで実行します。
+- セッション対応表は TTL と件数で整理します。DSH のセッション本体のコンパクションは DSH に任せます。
 
 ## 参考
 

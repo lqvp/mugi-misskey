@@ -45,6 +45,7 @@ DB_PATH = STATE_DIR / "jobs.sqlite3"
 WANDER_STATE_PATH = STATE_DIR / "wander_state.json"
 NOTIFY_STATE_PATH = STATE_DIR / "notify_state.json"
 SESSION_FILE = STATE_DIR / "session_id"
+THREAD_SESSIONS_FILE = STATE_DIR / "thread_sessions.json"
 WORKER_LOCK = STATE_DIR / "worker.lock"
 
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "examplebot")
@@ -58,6 +59,8 @@ MAX_BODY_BYTES = 1024 * 1024
 DSH_TIMEOUT_SECONDS = int(os.environ.get("MUGI_DSH_TIMEOUT", "600"))
 DRY_RUN = os.environ.get("MUGI_DRY_RUN", "").lower() in {"1", "true", "yes"}
 SESSION_MODE = os.environ.get("MUGI_SESSION_MODE", "fresh").lower()
+THREAD_SESSION_TTL_DAYS = int(os.environ.get("MUGI_THREAD_SESSION_TTL_DAYS", "14"))
+THREAD_SESSION_MAX = int(os.environ.get("MUGI_THREAD_SESSION_MAX", "500"))
 
 
 def ensure_state_dirs() -> None:

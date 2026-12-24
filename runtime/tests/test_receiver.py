@@ -55,6 +55,8 @@ class ReceiverTests(unittest.TestCase):
                 return {"isFollowing": True, "isFollowed": True}
             if endpoint == "notes/reactions/create":
                 return {}
+            if endpoint == "notes/show":
+                return {"id": params["noteId"], "replyId": None}
             raise AssertionError(f"unexpected endpoint: {endpoint}")
 
         self.patches = [
@@ -138,6 +140,14 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(len(acks), 1)
         self.assertEqual(acks[0][1]["noteId"], "note1")
         self.assertEqual(acks[0][1]["reaction"], "👀")
+
+    def test_mention_job_carries_the_thread_session_key(self):
+        status, body = self.post(mention_payload())
+        self.assertEqual(status, 202)
+        job = self.store.claim_next()
+        self.assertIsNotNone(job)
+        self.assertEqual(job["payload"]["session_key"], "thread:note1")
+        self.assertEqual(job["payload"]["items"][0]["thread_root_id"], "note1")
 
     def test_preflight_rejection_does_not_enqueue(self):
         status, body = self.post(mention_payload(username="examplebot"))
