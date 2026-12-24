@@ -65,6 +65,13 @@ class StoreTests(unittest.TestCase):
         claimed = [self.store.claim_next()["kind"] for _ in range(4)]
         self.assertEqual(claimed, ["webhook", "notify-thread", "notify", "wander"])
 
+    def test_maintenance_jobs_yield_to_conversation_and_wander(self):
+        self.store.enqueue("self-improve", "si1", {})
+        self.store.enqueue("memory-organize", "mo1", {})
+        self.store.enqueue("wander", "w1", {})
+        claimed = [self.store.claim_next()["kind"] for _ in range(3)]
+        self.assertEqual(claimed, ["wander", "memory-organize", "self-improve"])
+
     def test_old_schema_is_migrated(self):
         db = Path(self.tmp.name) / "old.sqlite3"
         conn = sqlite3.connect(db)

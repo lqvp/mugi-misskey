@@ -37,6 +37,8 @@ class HealthTests(unittest.TestCase):
         self.assertIn("worker_alive", payload)
         self.assertIn("oldest_queued_age_sec", payload)
         self.assertIsNotNone(payload["last_wander_queued_at"])
+        self.assertIn("last_self_improve_queued_at", payload)
+        self.assertIn("last_memory_organize_queued_at", payload)
         self.assertEqual(payload["retry_queue_len"], 0)
         self.assertEqual(payload["dead_letter_len"], 0)
         self.assertTrue(payload["last_sync_ok"])

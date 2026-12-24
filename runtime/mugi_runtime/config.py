@@ -41,9 +41,23 @@ DSH_PROFILE = os.environ.get("MUGI_DSH_PROFILE", "mugi")
 DSH_PROFILE_DIR = DSH_HOME / "profiles" / DSH_PROFILE
 DSH_BIN = Path(os.environ.get("MUGI_DSH_BIN", HOME / ".local/bin/dsh"))
 HARNESS_DIRS = (RUNTIME_DIR, PLUGIN_DIR, DSH_PROFILE_DIR, MISSKEY_REPO_DIR)
+WORKTREE_DIR = Path(os.environ.get("MUGI_WORKTREE_DIR", HOME / "mugi/worktrees"))
+SELF_IMPROVE_WORKSPACE = Path(
+    os.environ.get(
+        "MUGI_SELF_IMPROVE_WORKSPACE",
+        WORKTREE_DIR / "mugi-misskey-self-improve",
+    )
+)
+MEMORY_ORGANIZE_WORKSPACE = Path(
+    os.environ.get(
+        "MUGI_MEMORY_ORGANIZE_WORKSPACE",
+        WORKTREE_DIR / "mugi-memory-organize",
+    )
+)
 STATE_DIR = Path(os.environ.get("MUGI_STATE_DIR", HOME / ".local/state/mugi"))
 CACHE_DIR = STATE_DIR / "cache"
 LOG_DIR = STATE_DIR / "logs"
+REPORT_DIR = STATE_DIR / "reports"
 DB_PATH = STATE_DIR / "jobs.sqlite3"
 WANDER_STATE_PATH = STATE_DIR / "wander_state.json"
 NOTIFY_STATE_PATH = STATE_DIR / "notify_state.json"
@@ -61,6 +75,12 @@ WANDER_CIRCUIT_WINDOW_SECONDS = int(
 WANDER_DAILY_JOB_LIMIT = int(os.environ.get("MUGI_WANDER_DAILY_JOB_LIMIT", "200"))
 SYNC_RETRY_SECONDS = int(os.environ.get("MUGI_SYNC_RETRY_SECONDS", "60"))
 WANDER_RECENT_LIMIT = int(os.environ.get("MUGI_WANDER_RECENT_LIMIT", "200"))
+SELF_IMPROVE_TIMEOUT_SECONDS = int(
+    os.environ.get("MUGI_SELF_IMPROVE_TIMEOUT", "1800")
+)
+MEMORY_ORGANIZE_TIMEOUT_SECONDS = int(
+    os.environ.get("MUGI_MEMORY_ORGANIZE_TIMEOUT", "900")
+)
 
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "examplebot")
 MISSKEY_HOST = os.environ.get("MISSKEY_HOST", "https://misskey.example.com").rstrip("/")
@@ -78,7 +98,7 @@ THREAD_SESSION_MAX = int(os.environ.get("MUGI_THREAD_SESSION_MAX", "500"))
 
 
 def ensure_state_dirs() -> None:
-    for path in (STATE_DIR, CACHE_DIR, LOG_DIR):
+    for path in (STATE_DIR, CACHE_DIR, LOG_DIR, REPORT_DIR):
         path.mkdir(parents=True, exist_ok=True)
         try:
             path.chmod(0o700)

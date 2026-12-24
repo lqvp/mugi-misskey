@@ -75,6 +75,39 @@ class SchedulerTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_self_improve_enqueues_once_per_day_when_workspace_exists(self):
+        workspace = self.root / "self-improve"
+        workspace.mkdir()
+        now = datetime(2026, 12, 24, 4, 0, tzinfo=config.JST)
+        with mock.patch.object(config, "SELF_IMPROVE_WORKSPACE", workspace):
+            self.assertEqual(scheduler.enqueue_self_improve(now), "queued")
+            self.assertEqual(scheduler.enqueue_self_improve(now), "duplicate")
+        store = JobStore(config.DB_PATH)
+        try:
+            job = store.get_by_dedupe_key("self-improve:2026-12-24")
+            self.assertEqual(job["kind"], "self-improve")
+            self.assertEqual(job["payload"]["lane"], "self-improve")
+            self.assertEqual(job["priority"], -20)
+        finally:
+            store.close()
+
+    def test_memory_organize_requires_its_workspace(self):
+        now = datetime(2026, 12, 24, 3, 30, tzinfo=config.JST)
+        with mock.patch.object(config, "MEMORY_ORGANIZE_WORKSPACE", self.root / "missing"):
+            self.assertEqual(scheduler.enqueue_memory_organize(now), "workspace-missing")
+        workspace = self.root / "memory-organize"
+        workspace.mkdir()
+        with mock.patch.object(config, "MEMORY_ORGANIZE_WORKSPACE", workspace):
+            self.assertEqual(scheduler.enqueue_memory_organize(now), "queued")
+            self.assertEqual(scheduler.enqueue_memory_organize(now), "duplicate")
+        store = JobStore(config.DB_PATH)
+        try:
+            job = store.get_by_dedupe_key("memory-organize:2026-12-24")
+            self.assertEqual(job["kind"], "memory-organize")
+            self.assertEqual(job["priority"], -10)
+        finally:
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("worker", help="run the single-flight job worker")
     sub.add_parser("notify", help="enqueue the 6-hour notification check")
     sub.add_parser("wander", help="run the wander preflight and enqueue a job")
+    sub.add_parser("self-improve", help="enqueue the weekly self-improvement job")
+    sub.add_parser("memory-organize", help="enqueue the daily memory housekeeping job")
     args = parser.parse_args(argv)
 
     if args.command == "receiver":
@@ -23,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
         scheduler.main_notify()
     elif args.command == "wander":
         scheduler.main_wander()
+    elif args.command == "self-improve":
+        scheduler.main_self_improve()
+    elif args.command == "memory-organize":
+        scheduler.main_memory_organize()
     else:  # pragma: no cover - argparse guarantees a known command
         parser.error(f"unknown command: {args.command}")
         return 2

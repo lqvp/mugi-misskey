@@ -248,6 +248,20 @@ class PromptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prompts.build("other", {}, "now")
 
+    def test_maintenance_prompts_are_lane_scoped(self):
+        self_improve = prompts.build("self-improve", {}, "2026-12-24T12:00:00+09:00")
+        self.assertIn("MUGI_MAINTENANCE_MODE=1 disables all mugi_*", self_improve)
+        self.assertIn("do not push to main", self_improve)
+        self.assertIn("open or update a PR", self_improve)
+        self.assertIn(str(config.MEMORY_DIR), self_improve)
+        self.assertNotIn("Decide for yourself whether a message needs a reply", self_improve)
+
+        memory = prompts.build("memory-organize", {}, "2026-12-24T12:00:00+09:00")
+        self.assertIn("Never touch private/", memory)
+        self.assertIn("Do not delete files", memory)
+        self.assertIn("open or update a PR", memory)
+        self.assertNotIn("Decide for yourself whether a message needs a reply", memory)
+
 
 if __name__ == "__main__":
     unittest.main()
