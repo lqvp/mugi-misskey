@@ -66,15 +66,15 @@ class PromptTests(unittest.TestCase):
         self.assertIn("mugi_emoji", prompt)
         self.assertIn("choose another", prompt)
 
-    def test_webhook_prompt_uses_sarashina_nano_for_final_reply(self):
+    def test_webhook_prompt_uses_glm_for_final_reply(self):
         prompt = prompts.build(
             "webhook",
             {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
             "2026-12-24T12:00:00+09:00",
         )
-        self.assertIn("Sarashina subagent", prompt)
-        self.assertIn("provider `sarashina`", prompt)
-        self.assertIn("model `sarashina3-nano`", prompt)
+        self.assertIn("reply subagent", prompt)
+        self.assertIn("provider `fireworks-glm`", prompt)
+        self.assertIn("model `accounts/fireworks/models/glm-5p3`", prompt)
         self.assertNotIn("reasoning_effort", prompt)
         self.assertIn("emotionally expressive Japanese voice", prompt)
         self.assertIn("show natural feelings", prompt)
@@ -203,7 +203,7 @@ class PromptTests(unittest.TestCase):
             )
             self.assertIn("Decide for yourself whether a message needs a reply or only a reaction", prompt)
             self.assertIn("simple acknowledgement, thanks, emoji or reaction, closing remark", prompt)
-            self.assertIn("If you choose reaction-only, do not call mugi_note and do not use Sarashina", prompt)
+            self.assertIn("If you choose reaction-only, do not call mugi_note and do not use the reply model", prompt)
             self.assertIn("mugi_react records the reaction in ledger.json", prompt)
             self.assertIn("do not use force just to get around it", prompt)
         prompt = prompts.build(

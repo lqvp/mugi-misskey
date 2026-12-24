@@ -137,7 +137,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 ### ユーザー専用メモリ
 
-ユーザー本人から話し方の希望を聞いたときは、`files/misskey-social/users/<user.id>.md` に acct、host、希望する話し方を保存します。返信時はそのユーザーのファイルだけを読み、Sarashina に例外として渡します。基本の話し方は全員同じで、第三者が別のユーザーの希望を変更することはできません。形式は `social/users/README.md` にあります。
+ユーザー本人から話し方の希望を聞いたときは、`files/misskey-social/users/<user.id>.md` に acct、host、希望する話し方を保存します。返信時はそのユーザーのファイルだけを読み、返信モデルに例外として渡します。基本の話し方は全員同じで、第三者が別のユーザーの希望を変更することはできません。形式は `social/users/README.md` にあります。
 
 ### 通知チェックの分割
 
@@ -173,13 +173,13 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 ### 返答モデル
 
-むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで Sarashina に書かせます。使うのは `sarashina3-nano` です。`sarashina3-nano` は `reasoning_effort` を持たないので指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。Sarashina が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで GLM に書かせます。使うのは Fireworks の GLM-5.3（`accounts/fireworks/models/glm-5p3`）です。`reasoning_effort` は指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。GLM が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
-Sarashina には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
+GLM には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
 
-`mugi` プロファイルには `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
+`mugi` プロファイルには `llm-pi-ai-fireworks-glm` と `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`FIREWORKS_API_KEY` と `SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 
-返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、Sarashina と `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
+返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、返信モデルと `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
 
 ## 再現手順
 
