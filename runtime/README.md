@@ -103,6 +103,8 @@ worker の共通プロンプト（`../ts-runtime/src/prompts.json` と `mugi_run
 
 Kagi のキーは、`mugi` プロファイル用に `~/.config/mugi/dsh.env` の `KAGI_SEARCH_API_KEY`、`web` プロファイル用に `$DSH_HOME/.credentials.yaml` の `refs.KAGI_SEARCH_API_KEY` に置きます。npm の同名パッケージ `dsh-web-search` は別物なので、`github:lqvp/dsh-web-search` またはローカルのパスを指定して入れます。
 
+`~/.config/mugi/dsh.env` を変更したときは、health の `queued` / `running` が 0 であることを確認して `mugi-worker.service` を再起動します。`web` プロファイルは `mugi-dsh-web.service` の再起動後に反映されます。
+
 `dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。`dsh-web-search` のマニフェストも `profiles: ['web']` と宣言していますが、DSH 0.3.0-rc.2 の `mugi` プロファイルで Kagi 経由の検索を確認しています（2026-12-26）。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
 
 ## 追いリプのまとめ
