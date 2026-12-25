@@ -49,7 +49,7 @@ Misskey
           └─ 切断中は 6 時間ごとの通知チェックで i/notifications から補完
 
 定期実行: scheduler-plugin → TS runtime CLI → 同じ SQLite キュー
-管理画面: Tailscale Funnel → mugi-dsh-web（3080）
+管理画面: Tailscale Serve（tailnet 限定、8443）→ mugi-dsh-web（3080）
 ブラウザ: mugi プロファイル → Playwright MCP → Chromium
 検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
 ```
@@ -338,15 +338,16 @@ Misskey の Webhook には次の値を設定します。
 
 `files/misskey-social/state.json` の `since` を開始時点の通知 ID に進めます。古い通知を再処理しない場合は開始直前の最新通知 ID、処理したい通知がある場合はその手前の ID を使います。
 
-### 7. 管理画面を公開する
+### 7. 管理画面を tailnet 内に公開する
 
-DSH の `web` プロファイルを Tailscale Funnel のルートから公開します。
+DSH の `web` プロファイルは Tailscale Serve で tailnet 内だけに公開します。`/mugi` は Misskey の Webhook を受けるため Tailscale Funnel のまま残します。
 
 ```sh
-tailscale funnel --bg --set-path / 3080
+tailscale serve --https 8443 --bg --set-path / http://127.0.0.1:3080
+tailscale funnel --bg --set-path /mugi 8787
 ```
 
-ログイン用の token 付き URL は、サービスのログに出ます。
+管理画面は `https://<host>:8443/` です。`/mugi` は `https://<host>/mugi` のままです。ログイン用の token 付き URL は、サービスのログに出ます。
 
 ```sh
 journalctl --user -u mugi-dsh-web.service -n 20 --no-pager | grep 'dsh web:'
