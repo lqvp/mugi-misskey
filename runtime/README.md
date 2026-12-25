@@ -95,8 +95,6 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 `mugi` プロファイルと `web` プロファイルには、`dsh-web-search` の `chain` プロバイダを入れます。Kagi Search を先に引き、失敗・0件・`minResults` 未満のときは RustXNG も試します。返すのは1つのバックエンドの結果だけです（結果は混ぜません）。Kagi は1回 $0.012 課金され、`rustxng_search` ツールは有効のままです。
 
-worker の共通プロンプト（`../ts-runtime/src/prompts.json` と `mugi_runtime/prompts.py`）には、`web_search` が Kagi 優先→RustXNG フォールバック、`rustxng_search` / `rustxng_status` が RustXNG 直結であることを明記します。むぎが検索手段を聞かれて RustXNG だけと答えないようにするためです。
-
 `package.json` の `dependencies` に `dsh-rustxng` と `dsh-web-search`（`github:lqvp/dsh-web-search`）、`dsh.profile.bundles` に両方を追加し、`cordis.patch.yml` に `dsh-rustxng`、`dsh-web-search`、`web` を書きます。雛形は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`dsh-rustxng` の `baseUrl` は自分の RustXNG の URL にします。`web` プロファイルの例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
 `dsh-rustxng` の `webSearch.autoSelect` は `false` にし、`web.searchProvider` は `chain` にします。`dsh-web-search` の `chain.order` は `kagi,rustxng`、`minResults` は `3`、`kagi.apiKeyEnv` は `KAGI_SEARCH_API_KEY` です。
