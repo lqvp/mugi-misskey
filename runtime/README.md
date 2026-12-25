@@ -41,7 +41,7 @@ Misskey
 定期実行: scheduler-plugin → mugi_runtime.cli → 同じ SQLite キュー
 管理画面: Tailscale Funnel → mugi-dsh-web（3080）
 ブラウザ: mugi プロファイル → Playwright MCP → Chromium
-検索: mugi プロファイル → dsh-rustxng → RustXNG（別プロセス）
+検索: mugi プロファイル → dsh-web-search（Kagi 優先 → RustXNG）
 ```
 
 Devin 時代の `mk.py` は [`_archive/harness/`](../_archive/harness/) に保管したものです。
@@ -91,13 +91,17 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。`note` は送信前トークン DLP、アップロード先の制限、返信の公開範囲クランプ、メンション上限（3 件）、日次ノート上限（30 件）を強制します。`ledger.json` と `affinity.json` の更新はロックし、返信は 2 段階予約で二重投稿を防ぎます。ツールの一覧とテストは [plugin/README.md](../plugin/README.md) を参照してください。
 
-## 検索（RustXNG）
+## 検索（Kagi 優先 → RustXNG）
 
-`mugi` プロファイルに `dsh-rustxng` を入れると、内蔵の `web_search` が RustXNG を使います。`package.json` の `dependencies` に `github:kgmkm/dsh-rustxng`、`dsh.profile.bundles` に `dsh-rustxng` を追加し、`cordis.patch.yml` に `dsh-rustxng` と `web` の設定を書きます。雛形は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`baseUrl` は自分の RustXNG の URL にします。
+`mugi` プロファイルと `web` プロファイルには、`dsh-web-search` の `chain` プロバイダを入れます。Kagi Search を先に引き、失敗・0件・`minResults` 未満のときは RustXNG も試します。返すのは1つのバックエンドの結果だけです（結果は混ぜません）。Kagi は1回 $0.012 課金され、`rustxng_search` ツールは有効のままです。
 
-`web` プロファイルにも同じ `dsh-rustxng` と `web` 設定を入れています。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
+`package.json` の `dependencies` に `dsh-rustxng` と `dsh-web-search`（`github:lqvp/dsh-web-search`）、`dsh.profile.bundles` に両方を追加し、`cordis.patch.yml` に `dsh-rustxng`、`dsh-web-search`、`web` を書きます。雛形は `dsh/mugi-profile.package.example.json` と `dsh/mugi-profile.patch.example.yml` です。`dsh-rustxng` の `baseUrl` は自分の RustXNG の URL にします。`web` プロファイルの例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
+`dsh-rustxng` の `webSearch.autoSelect` は `false` にし、`web.searchProvider` は `chain` にします。`dsh-web-search` の `chain.order` は `kagi,rustxng`、`minResults` は `3`、`kagi.apiKeyEnv` は `KAGI_SEARCH_API_KEY` です。
+
+Kagi のキーは、`mugi` プロファイル用に `~/.config/mugi/dsh.env` の `KAGI_SEARCH_API_KEY`、`web` プロファイル用に `$DSH_HOME/.credentials.yaml` の `refs.KAGI_SEARCH_API_KEY` に置きます。npm の同名パッケージ `dsh-web-search` は別物なので、`github:lqvp/dsh-web-search` またはローカルのパスを指定して入れます。
+
+`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が RustXNG 経由で動くことを確認しています。`dsh-web-search` のマニフェストも `profiles: ['web']` と宣言していますが、DSH 0.3.0-rc.2 の `mugi` プロファイルで Kagi 経由の検索を確認しています（2026-12-26）。詳細は [docs/dsh-runtime.md](../docs/dsh-runtime.md) を参照してください。
 
 ## 追いリプのまとめ
 
@@ -193,7 +197,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `web` プロファイルの `cordis.patch.yml` に Sarashina プロバイダと `subagent-model-selection-settings` も追加します。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツール、ブラウザツール、RustXNG 検索は Web プロファイルの Host 側の担当です。ブラウザと RustXNG の設定例は `runtime/dsh/web-profile.patch.example.yml` にあります。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
+プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツール、ブラウザツール、Kagi / RustXNG 検索は Web プロファイルの Host 側の担当です。ブラウザと検索の設定例は `runtime/dsh/web-profile.patch.example.yml` にあります。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
 
 ## モデル設定
 
@@ -249,7 +253,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 | `mugi_runtime/health.py` | `/health` のメトリクスと wander のサーキットブレーカ |
 | `preflight/` | 公開リポジトリの preflight スクリプト（`BOT_USERNAME` は環境変数） |
 | `systemd/` | receiver・worker・定期実行のユーザーユニット |
-| `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng` の例 |
+| `dsh/` | DSH の `mugi` / `web` プロファイルの雛形と `dsh-rustxng`・`dsh-web-search` の例 |
 | `../plugin/` | Misskey 操作を提供する DSH プラグイン（`mugi_*` ツール） |
 | `../scheduler-plugin/` | 通知・巡回・メンテナンス・prune のスケジュールを DSH Web ホストから実行するプラグイン |
 | `../stream-plugin/` | Misskey streaming `main` を受信し、runtime の `enqueue-event` へ渡すプラグイン |
@@ -267,7 +271,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 
 | ファイル | 主なキー |
 | --- | --- |
-| `dsh.env` | `FIREWORKS_API_KEY` |
+| `dsh.env` | `FIREWORKS_API_KEY`、`KAGI_SEARCH_API_KEY` |
 | `misskey.env` | `MISSKEY_HOST`、`MISSKEY_TOKEN`、`BOT_USERNAME`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` |
 | `runtime.env` | `MUGI_HOOK_SECRET` |
 | `gate.env` | `MUGI_PRIVILEGED_USERS`、`MUGI_RATE_LIMIT_EXEMPT_USERS` |
