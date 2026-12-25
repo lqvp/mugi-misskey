@@ -149,6 +149,13 @@ export async function runExecScript(code, options = {}) {
   const stubPath = path.join(tempDir, 'mugi_tools.mjs');
   const scriptPath = path.join(tempDir, 'script.mjs');
   fs.writeFileSync(stubPath, stubSource(socketPath), 'utf8');
+  for (const [name, content] of Object.entries(options.files ?? {})) {
+    const target = path.join(tempDir, name);
+    if (path.dirname(target) !== tempDir) {
+      throw new Error(`invalid extra file name: ${name}`);
+    }
+    fs.writeFileSync(target, String(content), 'utf8');
+  }
   fs.writeFileSync(scriptPath, String(code ?? ''), 'utf8');
 
   let toolCalls = 0;
