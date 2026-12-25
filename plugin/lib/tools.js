@@ -6,6 +6,8 @@
  * to shell out to mk.py.
  */
 
+import { fetchPublicPage } from './web_fetch.js';
+
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
   render: (_args, value) => [{ type: 'text', text: value }],
@@ -444,5 +446,24 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  return [notifs, thread, note, react, unreact, emoji, timeline, relation, follow, unfollow, user, affinity, checkReplies, api];
+  const fetchTool = define({
+    name: 'mugi_fetch',
+    description:
+      'Open a public http(s) page and follow redirects, including cross-origin ones (up to 10 hops). Returns the final URL, HTTP status, content type, title, description and a bounded text excerpt. Use this for links in notes, especially short URLs, before web_fetch. It never sends cookies or credentials and refuses localhost/private addresses.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'Public http(s) URL to open.' },
+      max_chars: { type: 'number', description: 'Maximum text characters to return (default 8000, max 30000).' },
+      timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 15000, max 30000).' },
+    },
+    output: TEXT_OUTPUT,
+    async execute(args, exec) {
+      return text(await fetchPublicPage(args.url, {
+        maxChars: args.max_chars,
+        timeoutMs: args.timeout_ms,
+        signal: exec?.signal,
+      }));
+    },
+  });
+
+  return [notifs, thread, note, react, unreact, emoji, timeline, relation, follow, unfollow, user, affinity, checkReplies, api, fetchTool];
 }
