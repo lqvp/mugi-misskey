@@ -351,3 +351,13 @@ test('prompts describe the Kagi-first search chain', () => {
     assert.match(prompt, /not RustXNG alone/);
   }
 });
+
+test('prompts require fresh search and source URLs', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-25T00:00:00+09:00');
+    assert.match(prompt, /verify it with a fresh search first/);
+    assert.match(prompt, /include the source URLs you actually opened in the reply/);
+    assert.match(prompt, /do not answer from memory alone/);
+    assert.match(prompt, /pass those URLs to the reply model so it keeps them/);
+  }
+});
