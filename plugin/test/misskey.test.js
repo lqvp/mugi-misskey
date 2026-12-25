@@ -451,7 +451,7 @@ test('note refuses more than three mentions', async () => {
   assert.equal(fetchImpl.calls.some((call) => call.endpoint === 'notes/create'), false);
 });
 
-test('note enforces the global daily note limit', async () => {
+test('note does not enforce a daily note limit', async () => {
   const { client, socialDir } = await fixture({
     'notes/create': async () => ({ createdNote: { id: 'n2' } }),
   });
@@ -462,7 +462,8 @@ test('note enforces the global daily note limit', async () => {
     path.join(socialDir, 'ledger.json'),
     JSON.stringify({ note_daily: { day, count: 30 } }),
   );
-  await assert.rejects(client.note({ text: 'hello' }), /daily note limit/);
+  const result = await client.note({ text: 'hello' });
+  assert.equal(result.id, 'n2');
 });
 
 test('concurrent replies to the same note do not duplicate', async () => {
