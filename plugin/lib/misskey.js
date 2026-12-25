@@ -21,23 +21,10 @@ const USER_COOLDOWN_MS = 45 * 60 * 1000;
 const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
 const DAILY_NOTE_LIMIT = 30;
-const FOLLOW_ACCOUNT_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
 const SOCIAL_LOCK_STALE_MS = 60_000;
 const ALLOWED_UPLOAD_SEGMENTS = new Set(['assets', 'sandbox', 'diary']);
 const FORBIDDEN_SEGMENTS = new Set(['private', '.git', '.env', 'node_modules']);
-const SPAM_PATTERNS = [
-  /副業/,
-  /稼げる/,
-  /お小遣い/,
-  /出会い系/,
-  /無料プレゼント/,
-  /フォローしてください/,
-  /DMください/,
-  /telegram/i,
-  /line\.me/i,
-  /line@/i,
-];
 const VISIBILITY_RANK = { specified: 0, followers: 1, home: 2, public: 3 };
 
 export class MisskeyApiError extends Error {
@@ -916,46 +903,16 @@ export function createMisskeyClient(
   }
 
   async function follow(acct, { force = false, signal } = {}) {
+    if (!force) {
+      throw new Error(
+        'refused: autonomous follows are disabled; inspect the follower and ask the owner for permission, then use force=true only after explicit approval',
+      );
+    }
     const target = await resolveUser(acct, { signal });
     if (!target?.id) throw new Error('follow target not found');
     const relation = await api('users/relation', { userId: target.id }, { signal });
     const rel = Array.isArray(relation) ? relation[0] : relation;
     if (rel?.isFollowing) throw new Error('refused: already following');
-    if (!force) {
-      if (!rel?.isFollowed) {
-        throw new Error(
-          'refused: autonomous follows are disabled; only follow back accounts that follow you, or use force=true after owner approval',
-        );
-      }
-      if (target.isBot === true) {
-        throw new Error('refused: bot account');
-      }
-      const createdAt = Date.parse(target.createdAt || '');
-      if (Number.isFinite(createdAt) && now() - createdAt < FOLLOW_ACCOUNT_MIN_AGE_MS) {
-        throw new Error('refused: account is too new to follow back');
-      }
-      let recent;
-      try {
-        recent = await api('users/notes', { userId: target.id, limit: 5 }, { signal });
-      } catch (error) {
-        if (error instanceof MisskeyApiError) {
-          throw new Error('refused: could not verify recent notes');
-        }
-        throw error;
-      }
-      if (!Array.isArray(recent)) {
-        throw new Error('refused: could not verify recent notes');
-      }
-      if (
-        recent.some(
-          (note) =>
-            typeof note?.text === 'string' &&
-            SPAM_PATTERNS.some((pattern) => pattern.test(note.text)),
-        )
-      ) {
-        throw new Error('refused: recent notes look like spam');
-      }
-    }
     const reservation = await withSocialLock(async () => {
       const value = await readLedgerRaw();
       const day = jstDay(now());

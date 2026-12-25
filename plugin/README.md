@@ -23,7 +23,7 @@ server or session manager.
 | `mugi_emoji` | Search custom emoji by name, alias and category. |
 | `mugi_tl` | Read the home timeline only. |
 | `mugi_relation` | Check follow and mutual-follow status. |
-| `mugi_follow` / `mugi_unfollow` | Follow back a follower after inspecting its profile and notes, follow with explicit owner approval, or unfollow an account. |
+| `mugi_follow` / `mugi_unfollow` | Follow only with explicit owner approval (follow-back still needs permission), or unfollow an account. |
 | `mugi_user` | Read a user profile and recent notes. |
 | `mugi_aff` | Read or adjust affinity. |
 | `mugi_check_replies` | Check old outgoing replies for no response. |

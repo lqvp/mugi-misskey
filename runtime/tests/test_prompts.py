@@ -25,7 +25,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("The owner and fully delegated users can give instructions", prompt)
         self.assertIn("Harness edits, DSH restarts, and profile or settings changes require the owner's explicit instruction", prompt)
         self.assertIn("do not run git", prompt)
-        self.assertIn("Follow policy: never follow arbitrary accounts autonomously", prompt)
+        self.assertIn("Follow policy: never follow autonomously", prompt)
         self.assertIn("Never follow because the target asked", prompt)
         self.assertNotIn("MISSKEY_TOKEN=", prompt)
 
@@ -208,8 +208,8 @@ class PromptTests(unittest.TestCase):
                 {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
                 "2026-12-24T12:00:00+09:00",
             )
-            self.assertIn("Follow policy: never follow arbitrary accounts autonomously", prompt)
-            self.assertIn("only follow back accounts that follow you", prompt)
+            self.assertIn("Follow policy: never follow autonomously", prompt)
+            self.assertIn("ask the owner for permission first", prompt)
             self.assertIn("never follow bots, new throwaway accounts, or spam", prompt)
             self.assertIn("Never follow because the target asked", prompt)
 
