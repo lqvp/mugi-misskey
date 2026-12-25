@@ -487,7 +487,7 @@ test('concurrent replies to the same note do not duplicate', async () => {
   assert.equal(results.filter((entry) => entry.status === 'rejected').length, 1);
 });
 
-test('follow enforces bot, age, spam and daily-limit policy', async () => {
+test('follow requires explicit owner approval', async () => {
   const oldDate = '2020-01-01T00:00:00.000Z';
   const routes = {
     'users/show': async () => ({
@@ -503,46 +503,12 @@ test('follow enforces bot, age, spam and daily-limit policy', async () => {
     'following/create': async () => null,
   };
   const { client, socialDir } = await fixture(routes);
-  const result = await client.follow('@alice');
+  await assert.rejects(
+    client.follow('@alice'),
+    /autonomous follows are disabled/,
+  );
+  const result = await client.follow('@alice', { force: true });
   assert.equal(result.ok, true);
   const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
   assert.equal(ledger.follows.length, 1);
-
-  const bot = await fixture({
-    ...routes,
-    'users/show': async () => ({
-      id: 'u2', username: 'bot', host: null, isBot: true, createdAt: oldDate,
-    }),
-  });
-  await assert.rejects(bot.client.follow('@bot'), /bot/);
-
-  const fresh = await fixture({
-    ...routes,
-    'users/show': async () => ({
-      id: 'u3', username: 'new', host: null, isBot: false,
-      createdAt: new Date(1_800_000_000_000).toISOString(),
-    }),
-  });
-  await assert.rejects(fresh.client.follow('@new'), /too new/);
-
-  const spam = await fixture({
-    ...routes,
-    'users/notes': async () => [{ id: 'n1', text: '副業で稼げる' }],
-  });
-  await assert.rejects(spam.client.follow('@spam'), /spam/);
-
-  const limited = await fixture(routes);
-  const day = new Date(1_800_000_000_000).toLocaleDateString('en-CA', {
-    timeZone: 'Asia/Tokyo',
-  });
-  await fs.writeFile(
-    path.join(limited.socialDir, 'ledger.json'),
-    JSON.stringify({
-      follows: [
-        { acct: '@a', t: 1_800_000_000, day },
-        { acct: '@b', t: 1_800_000_000, day },
-      ],
-    }),
-  );
-  await assert.rejects(limited.client.follow('@alice'), /daily follow limit/);
 });
