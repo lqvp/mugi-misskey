@@ -18,6 +18,7 @@ const TIMELINE_ENDPOINTS = new Set([
 
 const RECENT_EMOJI = 5;
 const USER_COOLDOWN_MS = 45 * 60 * 1000;
+const IGNORED_REPLY_PENALTY = -2;
 const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
@@ -539,6 +540,8 @@ export function createMisskeyClient(
       if (delta !== undefined && delta !== null && Number(delta) >= 0) {
         const value = await readLedgerRaw();
         if (resolvePendingRepliesRaw(value, acct)) await writeLedgerRaw(value);
+        delete user.unanswered;
+        delete user.soft_pause_until;
       }
       await writeAffinityRaw(affinity);
       return { [acct]: user };
@@ -549,8 +552,15 @@ export function createMisskeyClient(
     const user = {
       ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
     };
+    const currentScore = Number(user.score || 0);
+    const baseScore = Number.isFinite(currentScore) ? currentScore : 0;
+    user.score = Math.max(
+      -100,
+      Math.min(100, baseScore + IGNORED_REPLY_PENALTY),
+    );
     user.unanswered = Number(user.unanswered || 0) + 1;
     user.last_ignored_at = new Date(now()).toISOString();
+    user.last = user.last_ignored_at;
     if (user.unanswered >= 2) {
       user.soft_pause_until = new Date(now() + 24 * 60 * 60 * 1000).toISOString();
     }
@@ -589,6 +599,12 @@ export function createMisskeyClient(
         if ((note?.reactionCount || 0) > 0 || (note?.repliesCount || 0) > 0) {
           pending.resolved = true;
           ledgerChanged = true;
+          const user = affinity.users[acct];
+          if (user && (user.unanswered !== undefined || user.soft_pause_until !== undefined)) {
+            delete user.unanswered;
+            delete user.soft_pause_until;
+            affinityChanged = true;
+          }
           results.push({ note_id: noteId, acct, status: 'responded' });
         } else {
           pending.resolved = true;
