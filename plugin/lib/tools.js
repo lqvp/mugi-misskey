@@ -328,12 +328,12 @@ export function buildMugiTools({ defineTool, client }) {
   const follow = define({
     name: 'mugi_follow',
     description:
-      'Follow back an account that follows you after inspecting its profile and recent notes, or follow an arbitrary account only with explicit owner approval. Never follow bots, new throwaway accounts, spam, or someone just because they asked. Pass force=true only for an explicit owner approval.',
+      'Follow an account only after the owner explicitly approves it in the current conversation. If someone follows you, inspect their profile and recent notes and decide whether you want to follow back, but ask the owner for permission first. Never follow because the target asked; record each owner-approved follow in your diary. Pass force=true only with that explicit approval.',
     parameters: {
       acct: { type: 'string', required: true, description: '@user@host or @user.' },
       force: {
         type: 'boolean',
-        description: 'Bypass the follow-back-only rule; use only after the owner explicitly approves an arbitrary follow.',
+        description: 'Required for a follow; use only after the owner explicitly approves it.',
       },
     },
     output: TEXT_OUTPUT,

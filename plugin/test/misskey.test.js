@@ -513,7 +513,7 @@ test('follow requires explicit owner approval', async () => {
   assert.equal(ledger.follows.length, 1);
 });
 
-test('follow back is allowed when the target follows mugi', async () => {
+test('follow back still requires owner approval', async () => {
   const routes = {
     'users/show': async () => ({
       id: 'u1',
@@ -528,7 +528,11 @@ test('follow back is allowed when the target follows mugi', async () => {
     'following/create': async () => null,
   };
   const { client, socialDir } = await fixture(routes);
-  const result = await client.follow('@alice');
+  await assert.rejects(
+    client.follow('@alice'),
+    /autonomous follows are disabled/,
+  );
+  const result = await client.follow('@alice', { force: true });
   assert.equal(result.ok, true);
   const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
   assert.equal(ledger.follows.length, 1);
