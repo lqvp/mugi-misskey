@@ -102,6 +102,7 @@ def collect_records(memory_dir: Path) -> list[Record]:
         raw = path.read_text(encoding="utf-8")
         lines = raw.splitlines()
         section = "root"
+        section_no = 0
         section_index = 0
         current: list[str] = []
         current_kind: str | None = None
@@ -119,8 +120,9 @@ def collect_records(memory_dir: Path) -> list[Record]:
             section_index += 1
             for part_index, part in enumerate(_split_text(text), start=1):
                 suffix = f":part{part_index}" if part_index > 1 else ""
-                key = f"{rel}:{_slug(section)}:{section_index}{suffix}"
-                description = f"mugi:{rel}:{_slug(section)}:{section_index}{suffix}"[:200]
+                section_key = f"{section_no}-{_slug(section)}"
+                key = f"{rel}:{section_key}:{section_index}{suffix}"
+                description = f"mugi:{rel}:{section_key}:{section_index}{suffix}"[:200]
                 records.append(
                     Record(
                         source_key=key,
@@ -146,6 +148,7 @@ def collect_records(memory_dir: Path) -> list[Record]:
                 heading = stripped.lstrip("#").strip()
                 if heading:
                     section = heading
+                    section_no += 1
                     section_index = 0
                 continue
             if not stripped:
