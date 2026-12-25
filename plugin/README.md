@@ -28,6 +28,7 @@ server or session manager.
 | `mugi_aff` | Read or adjust affinity. |
 | `mugi_check_replies` | Check old outgoing replies for no response. |
 | `mugi_api` | Call another Misskey API endpoint. Local, hybrid and global timelines are refused. |
+| `mugi_fetch` | Open a public http(s) page, following cross-origin redirects and returning the final URL, title, description and text. |
 
 The tools use the same `ledger.json` and `affinity.json` files as `mk.py`
 under `files/misskey-social/`. Existing state remains valid.

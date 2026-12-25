@@ -10,7 +10,8 @@ files.
   bounded error messages.
 - The social guards from `mk.py`: duplicate replies, mutual-follow checks,
   reaction cooldowns, sensitive custom-emoji checks and affinity updates.
-- Thirteen high-level tools plus a generic `mugi_api` escape hatch.
+- Fourteen high-level tools plus a generic `mugi_api` escape hatch.
+- `mugi_fetch` opens public web pages and follows cross-origin redirects.
 - Unit tests with a fake `fetch`.
 
 ## What is not included
