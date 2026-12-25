@@ -23,7 +23,7 @@ class PreflightTests(unittest.TestCase):
         self.bot_patch.start()
         self.notes = {}
 
-        def fake_api(endpoint, params, timeout=5):
+        def fake_api(endpoint, params, timeout=5, retry=True):
             if endpoint == "notes/show":
                 note_id = params["noteId"]
                 return self.notes.get(note_id, {"id": note_id, "replyId": None})

@@ -121,22 +121,17 @@ export class JobStore {
   }
 
   takeFixedReplySlot(day: string, userId: string, limit: number): boolean {
-    const row = this.db.prepare('SELECT count FROM fixed_reply_limits WHERE day = ? AND user_id = ?').get(day, userId) as any;
-    if (limit > 0 && row && Number(row.count) >= limit) return false;
-    if (!row) {
-      this.db.prepare('INSERT INTO fixed_reply_limits(day, user_id, count) VALUES(?, ?, 1)').run(day, userId);
-    } else {
-      this.db.prepare('UPDATE fixed_reply_limits SET count = count + 1 WHERE day = ? AND user_id = ?').run(day, userId);
-    }
-    return true;
+    const result = this.db.prepare(
+      `INSERT INTO fixed_reply_limits(day, user_id, count) VALUES(?, ?, 1)
+       ON CONFLICT(day, user_id) DO UPDATE SET count = fixed_reply_limits.count + 1
+       WHERE ? <= 0 OR fixed_reply_limits.count < ?`
+    ).run(day, userId, limit, limit);
+    return Number(result.changes) > 0;
   }
 
   releaseFixedReplySlot(day: string, userId: string): void {
     this.db.prepare(
       'UPDATE fixed_reply_limits SET count = count - 1 WHERE day = ? AND user_id = ? AND count > 0'
-    ).run(day, userId);
-    this.db.prepare(
-      'DELETE FROM fixed_reply_limits WHERE day = ? AND user_id = ? AND count <= 0'
     ).run(day, userId);
   }
 

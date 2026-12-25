@@ -62,9 +62,39 @@ class MisskeyApiRetryTests(unittest.TestCase):
         with mock.patch.object(
             misskey_api.urllib.request, "urlopen", side_effect=fake_urlopen
         ), mock.patch.object(misskey_api.time, "sleep") as sleep:
-            with self.assertRaises(misskey_api.MisskeyApiError):
+            with self.assertRaises(misskey_api.MisskeyApiError) as raised:
                 misskey_api.api("i", {})
         sleep.assert_not_called()
+        self.assertFalse(raised.exception.outcome_unknown)
+
+    def test_retry_false_does_not_retry_503(self):
+        attempts = []
+
+        def fake_urlopen(request, timeout=0):
+            attempts.append(request.full_url)
+            error = urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
+            error.close()
+            raise error
+
+        with mock.patch.object(
+            misskey_api.urllib.request, "urlopen", side_effect=fake_urlopen
+        ):
+            with self.assertRaises(misskey_api.MisskeyApiError) as raised:
+                misskey_api.api("notes/create", {}, retry=False)
+        self.assertEqual(len(attempts), 1)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+    def test_body_read_error_is_unknown(self):
+        class BrokenResponse(FakeResponse):
+            def read(self):
+                raise ConnectionResetError("reset")
+
+        with mock.patch.object(
+            misskey_api.urllib.request, "urlopen", return_value=BrokenResponse(b"")
+        ):
+            with self.assertRaises(misskey_api.MisskeyApiError) as raised:
+                misskey_api.api("notes/create", {})
+        self.assertTrue(raised.exception.outcome_unknown)
 
 
 if __name__ == "__main__":

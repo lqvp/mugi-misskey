@@ -156,36 +156,20 @@ class JobStore:
 
     def take_fixed_reply_slot(self, day: str, user_id: str, limit: int) -> bool:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT count FROM fixed_reply_limits WHERE day = ? AND user_id = ?",
-                (day, user_id),
-            ).fetchone()
-            if limit > 0 and row is not None and int(row["count"]) >= limit:
-                return False
-            if row is None:
-                self._conn.execute(
-                    "INSERT INTO fixed_reply_limits(day, user_id, count) VALUES(?, ?, 1)",
-                    (day, user_id),
-                )
-            else:
-                self._conn.execute(
-                    "UPDATE fixed_reply_limits SET count = count + 1 "
-                    "WHERE day = ? AND user_id = ?",
-                    (day, user_id),
-                )
+            cursor = self._conn.execute(
+                "INSERT INTO fixed_reply_limits(day, user_id, count) VALUES(?, ?, 1) "
+                "ON CONFLICT(day, user_id) DO UPDATE SET count = fixed_reply_limits.count + 1 "
+                "WHERE ? <= 0 OR fixed_reply_limits.count < ?",
+                (day, user_id, limit, limit),
+            )
             self._conn.commit()
-            return True
+            return cursor.rowcount > 0
 
     def release_fixed_reply_slot(self, day: str, user_id: str) -> None:
         with self._lock:
             self._conn.execute(
                 "UPDATE fixed_reply_limits SET count = count - 1 "
                 "WHERE day = ? AND user_id = ? AND count > 0",
-                (day, user_id),
-            )
-            self._conn.execute(
-                "DELETE FROM fixed_reply_limits "
-                "WHERE day = ? AND user_id = ? AND count <= 0",
                 (day, user_id),
             )
             self._conn.commit()

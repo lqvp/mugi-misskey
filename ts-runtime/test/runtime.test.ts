@@ -66,6 +66,21 @@ test('job store deduplicates and prunes', () => {
   db.close();
 });
 
+test('fixed reply slots are shared atomically across connections', () => {
+  const file = path.join(root, 'slot-shared.sqlite3');
+  const first = new store.JobStore(file);
+  const second = new store.JobStore(file);
+  try {
+    assert.equal(first.takeFixedReplySlot('2026-12-24', 'u1', 1), true);
+    assert.equal(second.takeFixedReplySlot('2026-12-24', 'u1', 1), false);
+    first.releaseFixedReplySlot('2026-12-24', 'u1');
+    assert.equal(second.takeFixedReplySlot('2026-12-24', 'u1', 1), true);
+  } finally {
+    first.close();
+    second.close();
+  }
+});
+
 test('specified fixed reply is deduplicated and rate limited', async () => {
   calls.length = 0;
   const db = new store.JobStore(path.join(root, 'specified.sqlite3'));
@@ -107,6 +122,61 @@ test('failed specified fixed reply releases the daily slot', async () => {
     assert.equal(calls.length, 2);
     assert.equal(calls[1].body.replyId, 's1');
   } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
+});
+
+test('unknown specified outcome keeps the claim and daily slot', async () => {
+  calls.length = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.endsWith('/api/notes/create')) {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return new Response('{}', { status: 500 });
+    }
+    return originalFetch(input, init);
+  }) as any;
+  const db = new store.JobStore(path.join(root, 'specified-unknown.sqlite3'));
+  try {
+    await assert.rejects(
+      () => specified.handleItem(db, specifiedItem('u1')),
+      specified.SpecifiedReplyError,
+    );
+    assert.equal(await specified.handleItem(db, specifiedItem('u1')), true);
+    assert.equal(await specified.handleItem(db, specifiedItem('u2')), true);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
+});
+
+test('release failure still surfaces SpecifiedReplyError', async () => {
+  calls.length = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.endsWith('/api/notes/create')) {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return new Response('{}', { status: 400 });
+    }
+    return originalFetch(input, init);
+  }) as any;
+  const db = new store.JobStore(path.join(root, 'specified-release-error.sqlite3'));
+  const originalRelease = db.releaseFixedReply.bind(db);
+  db.releaseFixedReply = () => {
+    throw new Error('release failed');
+  };
+  try {
+    await assert.rejects(
+      () => specified.handleItem(db, specifiedItem('r1')),
+      specified.SpecifiedReplyError,
+    );
+    assert.equal(calls.length, 1);
+  } finally {
+    db.releaseFixedReply = originalRelease;
     globalThis.fetch = originalFetch;
     db.close();
   }

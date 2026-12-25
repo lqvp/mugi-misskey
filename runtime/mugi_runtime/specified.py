@@ -75,11 +75,26 @@ def handle_item(job_store: Any, item: dict[str, Any], source: str = "event") -> 
         LOG.info("specified rate limited source=%s", source)
         return True
 
+    actor_id = item.get("actor_id")
     try:
-        misskey_api.api("notes/create", payload)
+        # A retry after an ambiguous response can create a duplicate DM.
+        misskey_api.api("notes/create", payload, retry=False)
     except misskey_api.MisskeyApiError as exc:
-        job_store.release_fixed_reply(key)
-        job_store.release_fixed_reply_slot(day, item.get("actor_id"))
+        if exc.outcome_unknown:
+            LOG.error(
+                "specified reply outcome unknown; keeping claim and slot source=%s: %s",
+                source,
+                exc,
+            )
+        else:
+            try:
+                job_store.release_fixed_reply(key)
+                job_store.release_fixed_reply_slot(day, actor_id)
+            except Exception:
+                LOG.exception(
+                    "failed to release specified reply claim or slot source=%s",
+                    source,
+                )
         LOG.error("specified reply failed source=%s: %s", source, exc)
         raise SpecifiedReplyError("specified reply failed") from exc
     LOG.info("specified blocked source=%s type=%s", source, item.get("type"))

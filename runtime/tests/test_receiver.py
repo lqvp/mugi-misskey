@@ -49,7 +49,7 @@ class ReceiverTests(unittest.TestCase):
         self.port = self.server.server_address[1]
         self.api_calls = []
 
-        def fake_api(endpoint, params, timeout=5):
+        def fake_api(endpoint, params, timeout=5, retry=True):
             self.api_calls.append((endpoint, params))
             if endpoint == "users/relation":
                 return {"isFollowing": True, "isFollowed": True}
