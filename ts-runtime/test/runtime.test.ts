@@ -340,3 +340,14 @@ test('prompts include PowerContext read-only guidance', () => {
   const memoryOrganize = prompts.build('memory-organize', {}, '2026-12-25T00:00:00+09:00');
   assert.match(memoryOrganize, /Do not modify PowerContext memories/);
 });
+
+test('prompts describe the Kagi-first search chain', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-25T00:00:00+09:00');
+    assert.match(prompt, /Search tools:/);
+    assert.match(prompt, /Kagi Search first/);
+    assert.match(prompt, /RustXNG as fallback/);
+    assert.match(prompt, /rustxng_search` and `rustxng_status` query RustXNG directly/);
+    assert.match(prompt, /not RustXNG alone/);
+  }
+});
