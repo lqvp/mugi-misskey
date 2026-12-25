@@ -95,7 +95,9 @@ export function runtimePreflight(job: any): string | null {
   const maintenance = job.kind === 'self-improve' || job.kind === 'memory-organize';
   if (!maintenance) {
     if (!config.MISSKEY_HOST) return 'MISSKEY_HOST is not set';
-    if (!config.MISSKEY_TOKEN) return 'MISSKEY_TOKEN is not set';
+    if (!(process.env.MISSKEY_MUGI_TOKEN || process.env.MISSKEY_TOKEN)) {
+      return 'MISSKEY_TOKEN is not set';
+    }
     if (!config.BOT_USERNAME) return 'BOT_USERNAME is not set';
   }
   return null;
