@@ -132,6 +132,8 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("do not scan all notifications here", prompt)
         self.assertIn("mugi_check_replies", prompt)
+        self.assertIn("future soft_pause_until", prompt)
+        self.assertIn("Do not use the numeric unanswered count", prompt)
         self.assertNotIn("First check unprocessed notifications", prompt)
 
     def test_wander_prompt_contains_limits(self):
