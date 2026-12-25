@@ -204,11 +204,11 @@ export async function runExecScript(code, options = {}) {
   let timedOut = false;
   let child;
   try {
-    child = spawn(process.execPath, [scriptPath], {
+    child = spawn(process.execPath, ['--permission', '--allow-net', `--allow-fs-read=${tempDir}`, scriptPath], {
       cwd: options.cwd ?? tempDir,
       env: {
         PATH: process.env.PATH ?? '',
-        HOME: process.env.HOME ?? '',
+        HOME: tempDir,
         MUGI_EXEC_SOCKET: socketPath,
         NODE_NO_WARNINGS: '1',
       },

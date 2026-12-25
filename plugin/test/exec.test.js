@@ -68,6 +68,21 @@ try {
   assert.equal(result.tool_calls, 1);
 });
 
+test('mugi_exec blocks fs reads outside the temp workspace', async () => {
+  const tool = execTool();
+  const result = JSON.parse(await tool.execute({
+    code: `import fs from 'node:fs';
+try {
+  fs.readFileSync(process.execPath);
+  console.log('BAD');
+} catch (error) {
+  console.log(error.code);
+}`,
+  }, {}));
+  assert.equal(result.status, 'ok');
+  assert.match(result.output, /ERR_ACCESS_DENIED/);
+});
+
 test('mugi_exec times out a stuck script', async () => {
   const tool = execTool();
   const result = JSON.parse(await tool.execute({
