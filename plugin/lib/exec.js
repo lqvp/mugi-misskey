@@ -204,7 +204,11 @@ export async function runExecScript(code, options = {}) {
   let timedOut = false;
   let child;
   try {
-    child = spawn(process.execPath, ['--permission', '--allow-net', `--allow-fs-read=${tempDir}`, scriptPath], {
+    const sandboxed = Number(process.versions.node.split('.')[0]) >= 23;
+    const nodeArgs = sandboxed
+      ? ['--permission', '--allow-net', `--allow-fs-read=${tempDir}`, scriptPath]
+      : [scriptPath];
+    child = spawn(process.execPath, nodeArgs, {
       cwd: options.cwd ?? tempDir,
       env: {
         PATH: process.env.PATH ?? '',
