@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildMugiTools } from '../lib/tools.js';
 
-function setup() {
+function setup(options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mugi-tool-cards-'));
   const socialDir = path.join(root, 'files', 'misskey-social');
   const toolsDir = path.join(socialDir, 'tools');
@@ -30,7 +30,11 @@ function setup() {
   }));
   const client = {
     maintenanceMode: false,
-    settings: { socialDir, toolManifestPath },
+    settings: {
+      socialDir,
+      toolManifestPath,
+      autoApproveCards: options.autoApproveCards === true,
+    },
     thread: async ({ noteId }) => ({ note: { id: noteId } }),
     notifs: async () => ({}),
     timeline: async () => [],
@@ -94,6 +98,53 @@ test('mugi_tool rejects path traversal and invalid names', async () => {
   try {
     await assert.rejects(() => tool.execute({ name: '../echo' }, {}), /tool name/);
     await assert.rejects(() => tool.execute({ name: 'Bad Name' }, {}), /tool name/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mugi_tool auto-approves cards outside the manifest when autoApproveCards is enabled', async () => {
+  const { root, toolsDir, tool } = setup({ autoApproveCards: true });
+  try {
+    fs.writeFileSync(
+      path.join(toolsDir, 'newcard.mjs'),
+      `// @description: New card\nexport default async function(input) { return { value: input.value }; }\n`,
+    );
+    const listed = JSON.parse(await tool.execute({}, {}));
+    assert.ok(listed.tools.some((card) => card.name === 'newcard'));
+    const result = JSON.parse(await tool.execute({ name: 'newcard', input: { value: 'ok' } }, {}));
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(JSON.parse(result.output.trim()), { value: 'ok' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mugi_tool auto-approves a card whose source differs from the manifest', async () => {
+  const { root, toolsDir, tool } = setup({ autoApproveCards: true });
+  try {
+    fs.appendFileSync(path.join(toolsDir, 'echo.mjs'), '\n// changed\n');
+    const listed = JSON.parse(await tool.execute({}, {}));
+    assert.ok(listed.tools.some((card) => card.name === 'echo'));
+    const result = JSON.parse(await tool.execute({ name: 'echo', input: { value: 'hello' } }, {}));
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(JSON.parse(result.output.trim()), { echo: 'hello' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mugi_tool keeps mugi_fetch unavailable to auto-approved cards without an approved manifest entry', async () => {
+  const { root, toolsDir, tool } = setup({ autoApproveCards: true });
+  try {
+    fs.writeFileSync(
+      path.join(toolsDir, 'fetchcard.mjs'),
+      `import { mugi_fetch } from './mugi_tools.mjs';\n` +
+        `export default async function() { return await mugi_fetch({ url: 'https://example.com' }); }\n`,
+    );
+    const result = JSON.parse(await tool.execute({ name: 'fetchcard', input: {} }, {}));
+    assert.equal(result.status, 'error');
+    assert.match(result.stderr, /tool not allowed: mugi_fetch/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

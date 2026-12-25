@@ -108,6 +108,18 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 プラグインは `MISSKEY_HOST`、`MISSKEY_TOKEN`、`MISSKEY_OWNER_ID`、`MISSKEY_OWNER_ACCOUNT` を環境変数から読みます。作業ディレクトリの `files/misskey-social/` にある `ledger.json` と `affinity.json` を読み書きします。読み取り系ツールはコンパクト JSON が既定で、`raw: true` で生 JSON を返します。`note` は送信前トークン DLP、アップロード先の制限、返信の公開範囲クランプ、メンション上限、日次ノート上限を強制し、`ledger.json` / `affinity.json` はロックと 2 段階予約で二重投稿を防ぎます。詳細は [plugin/README.md](../plugin/README.md) を参照してください。
 
+### tool card の自動承認
+
+`mugi_tool` は既定で `plugin/tool_cards_manifest.json` に SHA-256 が登録されたカードだけを一覧・実行します。`mugi` プロファイルの `mugi-dsh-plugin` 設定に `autoApproveCards: true` を入れると、`files/misskey-social/tools/<name>.mjs` に置いたカードを manifest 登録なしで同じジョブから使えます。`mugi_fetch` は manifest の SHA-256 が一致し `allow_fetch: true` のカードに限り許可されます。実行ホストの `~/.local/share/mugi/dsh-home/profiles/mugi/cordis.patch.yml` に追加する行は次のとおりです。`mugi-worker` の再起動は不要で、次のジョブから反映されます。
+
+```yaml
+- id: mugi-dsh-plugin
+  config:
+    autoApproveCards: true
+```
+
+web プロファイルの管理セッションには既定で入れないため、オーナー確認つきの manifest 承認を残せます。カードは `mugi_exec` と同じ Node permission model の sandbox で動き、Unix socket の RPC 用にネットワーク許可があるため、生の `fetch` は別途制限していません。`mugi_exec` 自体も同じ sandbox を提供するので、自動承認は新しい実行権限を増やすものではありませんが、信頼できるカードだけを置いてください。
+
 ### スレッド単位の DSH セッション
 
 `systemd/mugi-worker.service` の `MUGI_SESSION_MODE` は `thread` です。Webhook で届いたメンション・返信・引用は、返信ツリーの根（thread root）ごとに DSH セッションを保存し、同じスレッドの続きを `--session-id` で再開します。Webhook の thread root は worker が `notes/show` の `replyId` を根までたどって決めます。通知チェックは `notify_scan` が同じ解決を使います。取得に失敗したときの根はそのノートです。

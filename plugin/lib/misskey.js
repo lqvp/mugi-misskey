@@ -64,6 +64,9 @@ export function createSettings(config = {}, env = process.env) {
     maintenanceMode: Boolean(
       config.maintenanceMode ?? env.MUGI_MAINTENANCE_MODE === '1',
     ),
+    autoApproveCards: Boolean(
+      config.autoApproveCards ?? env.MUGI_TOOL_CARD_AUTO_APPROVE === '1',
+    ),
   };
 }
 

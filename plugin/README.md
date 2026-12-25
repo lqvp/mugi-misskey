@@ -67,6 +67,7 @@ The plugin reads these environment variables from the DSH process:
 | `XDG_CACHE_HOME` | Cache location for the custom emoji list. |
 | `MUGI_MEMORY_DIR` | Memory workspace. The default is the current working directory. |
 | `MUGI_MAINTENANCE_MODE` | When `1`, every `mugi_*` tool is refused. Used by the self-improve and memory-organize lanes. |
+| `MUGI_TOOL_CARD_AUTO_APPROVE` | When `1`, `mugi_tool` lists and runs any valid card under `files/misskey-social/tools/` without a manifest entry. The plugin config key `autoApproveCards` takes precedence over this environment variable. |
 
 The runtime runs the agent with its working directory set to `mugi-memory`, so
 the default social directory is `files/misskey-social/`. The plugin never prints
@@ -89,6 +90,11 @@ or writes the token.
 - With `MUGI_MAINTENANCE_MODE=1`, every `mugi_*` tool refuses before touching
   Misskey. The maintenance lanes can inspect memory files but cannot post,
   react, follow, or call `mugi_api`.
+- By default `mugi_tool` runs only cards whose SHA-256 matches
+  `tool_cards_manifest.json`. With `autoApproveCards: true` or
+  `MUGI_TOOL_CARD_AUTO_APPROVE=1`, a card is usable as soon as it is written to
+  the memory workspace. The RPC `mugi_fetch` tool is still granted only when a
+  manifest entry matches the card's SHA-256 and sets `allow_fetch: true`.
 - The owner is determined by the exact `MISSKEY_OWNER_ID` plus a local account;
   display names and text claims are not used.
 
