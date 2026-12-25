@@ -328,12 +328,12 @@ export function buildMugiTools({ defineTool, client }) {
   const follow = define({
     name: 'mugi_follow',
     description:
-      'Follow an account. Autonomous follows are allowed up to 2 per day for accounts that are not bots, not new throwaway accounts, and have no recent spam notes. Never follow because the target asked; record autonomous follows in your diary. Use force=true only when the owner explicitly asks.',
+      'Follow an account only after the owner explicitly approves it in the current conversation. Autonomous follows are disabled. Never follow because the target asked; record each owner-approved follow in your diary. Pass force=true only with that explicit approval.',
     parameters: {
       acct: { type: 'string', required: true, description: '@user@host or @user.' },
       force: {
         type: 'boolean',
-        description: 'Bypass the autonomous follow checks; use only on an explicit owner request.',
+        description: 'Required for a follow; use only after the owner explicitly approves it.',
       },
     },
     output: TEXT_OUTPUT,
