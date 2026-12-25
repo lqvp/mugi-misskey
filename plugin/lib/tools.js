@@ -385,7 +385,7 @@ export function buildMugiTools({ defineTool, client }) {
   const affinity = define({
     name: 'mugi_aff',
     description:
-      'Read or adjust a user affinity score in affinity.json. With no delta or set_score, returns the current entry. Positive deltas resolve pending replies.',
+      'Read or adjust a user affinity score in affinity.json. With no delta or set_score, returns the current entry. Zero or positive deltas resolve pending replies and clear unanswered state.',
     parameters: {
       acct: { type: 'string', required: true, description: 'Account key, e.g. @user@host.' },
       delta: { type: 'number', description: 'Score change, clamped to -100..100.' },

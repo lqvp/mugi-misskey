@@ -368,6 +368,78 @@ test('checkPendingReplies clamps ignored penalties and soft-pauses consecutive i
   assert.ok(affinity.users['@carol'].soft_pause_until);
 });
 
+test('checkPendingReplies clears unanswered state when the user responds', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/show': async ({ noteId }) => ({
+      id: noteId,
+      reactionCount: 1,
+      repliesCount: 0,
+    }),
+  });
+  const old = 1_800_000_000 - 48 * 3600;
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({
+      users: {
+        '@dave': {
+          score: 10,
+          notes: '',
+          last: null,
+          unanswered: 2,
+          soft_pause_until: new Date(1_800_000_000_000 + 3600_000).toISOString(),
+        },
+      },
+    }),
+  );
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [{ note_id: 'answered', acct: '@dave', t: old, resolved: false }],
+    }),
+  );
+  const results = await client.checkPendingReplies({ hours: 24 });
+  assert.equal(results[0].status, 'responded');
+  const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
+  assert.equal(affinity.users['@dave'].score, 10);
+  assert.equal(affinity.users['@dave'].unanswered, undefined);
+  assert.equal(affinity.users['@dave'].soft_pause_until, undefined);
+});
+
+test('bumpAffinity with a non-negative delta clears unanswered state and resolves pending replies', async () => {
+  const { client, socialDir } = await fixture({});
+  const old = 1_800_000_000 - 48 * 3600;
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({
+      users: {
+        '@erin': {
+          score: 20,
+          notes: '',
+          last: null,
+          unanswered: 2,
+          soft_pause_until: new Date(1_800_000_000_000 + 3600_000).toISOString(),
+        },
+      },
+    }),
+  );
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [{ note_id: 'out', acct: '@erin', t: old, resolved: false }],
+    }),
+  );
+  const result = await client.bumpAffinity('@erin', { delta: 3 });
+  assert.equal(result['@erin'].score, 23);
+  assert.equal(result['@erin'].unanswered, undefined);
+  assert.equal(result['@erin'].soft_pause_until, undefined);
+  const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
+  assert.equal(ledger.pending_replies[0].resolved, true);
+});
+
 test('searchEmoji filters sensitive, category and query terms', async () => {
   const { client } = await fixture({
     emojis: async () => ({
