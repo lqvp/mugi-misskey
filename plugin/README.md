@@ -29,7 +29,7 @@ server or session manager.
 | `mugi_check_replies` | Check old outgoing replies for no response. |
 | `mugi_api` | Call another Misskey API endpoint. Local, hybrid and global timelines are refused. |
 | `mugi_fetch` | Open a public http(s) page, following cross-origin redirects and returning the final URL, title, description and text. |
-| `mugi_exec` | Run a short read-only JavaScript script that calls mugi read tools over RPC and returns only its stdout. |
+| `mugi_exec` | Run a read-only JavaScript script that calls mugi read tools over RPC and returns only its stdout. No default timeout or tool-call limit. |
 | `mugi_tool` | Run or list reusable read-only tool cards stored under `files/misskey-social/tools/`. |
 
 The tools use the same `ledger.json` and `affinity.json` files as `mk.py`

@@ -41,6 +41,8 @@ class PromptTests(unittest.TestCase):
         self.assertIn("already handled", prompt)
         self.assertIn("subagent", prompt)
         self.assertIn("subagent_fork", prompt)
+        self.assertIn("long-running or independent work", prompt)
+        self.assertIn("mugi_exec` is a read-only JS sandbox", prompt)
 
     def test_webhook_prompt_includes_browser_rules(self):
         prompt = prompts.build(

@@ -143,10 +143,10 @@ export const mugi_fetch = (args = {}) => call('mugi_fetch', args);
 export async function runExecScript(code, options = {}) {
   const handlers = options.handlers;
   if (!handlers) throw new Error('mugi_exec handlers are required');
-  const timeoutMs = Math.min(30_000, Math.max(100, Number(options.timeoutMs) || 30_000));
-  const maxToolCalls = 50;
-  const maxStdout = 50_000;
-  const maxStderr = 10_000;
+  const requestedTimeout = Number(options.timeoutMs);
+  const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
+    ? requestedTimeout
+    : null;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mugi-exec-'));
   const socketPath = path.join(tempDir, 'rpc.sock');
   const stubPath = path.join(tempDir, 'mugi_tools.mjs');
@@ -181,10 +181,6 @@ export async function runExecScript(code, options = {}) {
           continue;
         }
         toolCalls += 1;
-        if (toolCalls > maxToolCalls) {
-          socket.write(JSON.stringify({ id, error: `tool call limit exceeded (${maxToolCalls})` }) + '\n');
-          continue;
-        }
         Promise.resolve()
           .then(() => handlers[name](args ?? {}))
           .then((result) => socket.write(JSON.stringify({ id, result }) + '\n'))
@@ -200,7 +196,6 @@ export async function runExecScript(code, options = {}) {
   const started = Date.now();
   let stdout = '';
   let stderr = '';
-  let truncated = false;
   let timedOut = false;
   let child;
   try {
@@ -225,24 +220,22 @@ export async function runExecScript(code, options = {}) {
   }
   child.stdout.on('data', (chunk) => {
     stdout += chunk.toString();
-    if (stdout.length > maxStdout) {
-      stdout = stdout.slice(0, maxStdout);
-      truncated = true;
-    }
   });
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString();
-    if (stderr.length > maxStderr) stderr = stderr.slice(0, maxStderr);
   });
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill('SIGKILL');
-  }, timeoutMs);
+  let timer = null;
+  if (timeoutMs !== null) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+  }
   const exitCode = await new Promise((resolve) => {
     child.once('close', (code) => resolve(code ?? -1));
     child.once('error', () => resolve(-1));
   });
-  clearTimeout(timer);
+  if (timer) clearTimeout(timer);
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tempDir, { recursive: true, force: true });
   return {
@@ -252,6 +245,6 @@ export async function runExecScript(code, options = {}) {
     stderr,
     tool_calls: toolCalls,
     duration_ms: Date.now() - started,
-    truncated,
+    truncated: false,
   };
 }

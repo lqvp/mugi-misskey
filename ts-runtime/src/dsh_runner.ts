@@ -134,19 +134,22 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
-      try { child.stdin?.destroy(); } catch { /* ignore */ }
-    }, (options.timeout || config.DSH_TIMEOUT_SECONDS) * 1000);
+    const timeoutSeconds = options.timeout ?? config.DSH_TIMEOUT_SECONDS;
+    const timer = timeoutSeconds > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+        try { child.stdin?.destroy(); } catch { /* ignore */ }
+      }, timeoutSeconds * 1000)
+      : null;
     child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
     child.on('error', (error) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       reject(error);
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       const parsed = parseEvents(stdout);
       resolve({
         returncode: code ?? -1,

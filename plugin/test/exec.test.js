@@ -36,6 +36,18 @@ console.log(value.note.id);`,
   assert.equal(result.tool_calls, 1);
 });
 
+test('mugi_exec allows more than 50 tool calls', async () => {
+  const tool = execTool();
+  const result = JSON.parse(await tool.execute({
+    code: `import { mugi_thread } from './mugi_tools.mjs';
+for (let i = 0; i < 60; i += 1) await mugi_thread({ note_id: String(i) });
+console.log('done');`,
+  }, {}));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.tool_calls, 60);
+  assert.equal(result.output.trim(), 'done');
+});
+
 test('mugi_exec scrubs credentials from the child environment', async () => {
   const previous = process.env.MISSKEY_TOKEN;
   process.env.MISSKEY_TOKEN = 'secret-test-value';

@@ -160,9 +160,10 @@ def _invoke(
         start_new_session=True,
     )
     try:
+        timeout_seconds = timeout or config.DSH_TIMEOUT_SECONDS
         stdout, stderr = proc.communicate(
             input=prompt,
-            timeout=timeout or config.DSH_TIMEOUT_SECONDS,
+            timeout=timeout_seconds if timeout_seconds > 0 else None,
         )
         timed_out = False
     except subprocess.TimeoutExpired:
