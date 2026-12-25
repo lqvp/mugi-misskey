@@ -491,7 +491,11 @@ export function buildMugiTools({ defineTool, client }) {
       'Run a reusable read-only tool card from files/misskey-social/tools/<name>.mjs. Omit name to list cards. Cards use mugi read tools over RPC and return only stdout. Create a card with normal file tools when a read-only procedure repeats; Misskey writes require a plugin change and owner approval.',
     parameters: {
       name: { type: 'string', description: 'Tool card name. Omit to list available cards.' },
-      input: { type: 'object', description: 'JSON object passed to the card as its input.' },
+      input: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'JSON object passed to the card as its input.',
+      },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
