@@ -18,7 +18,9 @@ function git(args: string[], check = true): { status: number | null; stdout: str
 }
 
 function copyPrivate(src: string, dst: string): void {
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  const dir = path.dirname(dst);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
   fs.copyFileSync(src, dst);
   fs.chmodSync(dst, 0o600);
 }
@@ -67,7 +69,9 @@ export function syncPrivateFiles(): void {
     .filter((name) => name.endsWith('.env') && !name.startsWith('.') && fs.statSync(path.join(config.ENV_DIR, name)).isFile())
     .sort();
   if (!envFiles.length) throw new SyncError(`no env files found in ${config.ENV_DIR}`);
-  const privateDir = path.join(config.MEMORY_DIR, 'private');
+  const privateDir = config.PRIVATE_BACKUP_DIR;
+  fs.mkdirSync(privateDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(privateDir, 0o700);
   for (const name of envFiles) copyPrivate(path.join(config.ENV_DIR, name), path.join(privateDir, 'env', name));
   if (!fs.existsSync(config.DSH_HOME) || !fs.statSync(config.DSH_HOME).isDirectory()) throw new SyncError(`DSH home not found: ${config.DSH_HOME}`);
   const credentials = path.join(config.DSH_HOME, '.credentials.yaml');
@@ -88,10 +92,14 @@ export function syncPrivateFiles(): void {
   }
 }
 
+export function syncPrivateBackup(): void {
+  syncPrivateFiles();
+}
+
 export function syncMemory(message = 'chore: sync mugi memory'): boolean {
   if (!fs.existsSync(path.join(config.MEMORY_DIR, '.git'))) throw new SyncError(`memory repo not found at ${config.MEMORY_DIR}`);
   trimWanderState();
-  syncPrivateFiles();
+  syncPrivateBackup();
   git(['add', '-A']);
   const staged = git(['diff', '--cached', '--quiet'], false);
   let committed = false;

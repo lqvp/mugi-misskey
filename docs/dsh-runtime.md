@@ -145,7 +145,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
   ```
 
 - メンテナンスジョブは `MUGI_MAINTENANCE_MODE=1` で起動し、DSH プラグインの `mugi_*` ツールをすべて拒否します。Misskey 投稿・リアクション・フォローはできません。プロンプトでも live のランタイム/プラグイン/プロファイル編集、main push、PRマージを禁止します。
-- `memory-organize` の worktree は `private/` を sparse-checkout で除外し、認証情報を読めないようにします。
+- `memory-organize` の worktree は `private/` を sparse-checkout で除外し、認証情報を読めないようにします。`private/` は memory リポジトリに置かず、`MUGI_PRIVATE_BACKUP_DIR`（既定 `~/mugi/mugi-private-backup`）に保存します。
 - `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
 - CLI は `python3 -m mugi_runtime.cli self-improve` と `python3 -m mugi_runtime.cli memory-organize`。スケジュールは `scheduler-plugin` が実行します。`/health` に `last_self_improve_queued_at` と `last_memory_organize_queued_at` を追加しました。
 - ワークスペースのパスは `MUGI_SELF_IMPROVE_WORKSPACE` / `MUGI_MEMORY_ORGANIZE_WORKSPACE`、タイムアウトは `MUGI_SELF_IMPROVE_TIMEOUT` / `MUGI_MEMORY_ORGANIZE_TIMEOUT` で変えられます。
@@ -288,7 +288,7 @@ MUGI_PRIVILEGED_USERS={"owner-id":null,"delegated-id":"delegated.example"}
 MUGI_RATE_LIMIT_EXEMPT_USERS={"exempt-id":"exempt.example"}
 ```
 
-`MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。worker はこれらの env ファイルと `DSH_HOME` の `.credentials.yaml` / `profiles/*/` の設定を `mugi-memory/private/` に同期します。`mugi-memory` は非公開リポジトリです。
+`MUGI_HOOK_SECRET` は Misskey の Webhook に設定するシークレットと同じ値にします。worker はこれらの env ファイルと `DSH_HOME` の `.credentials.yaml` / `profiles/*/` の設定を `MUGI_PRIVATE_BACKUP_DIR`（既定 `~/mugi/mugi-private-backup`）に同期します。`mugi-memory` は非公開リポジトリですが、`private/` は置きません。
 
 ### 4. ランタイムを配置する
 
@@ -357,8 +357,8 @@ token はサービスを再起動すると変わります。
 ## バックアップ
 
 - `mugi-misskey` は、ランタイムのコード、systemd ユニット、DSH のプロファイル例、この手順書のバックアップです。
-- `mugi-memory` は、Bot の記憶と `private/` の機密情報のバックアップです。worker が実行のたびに commit / push します。
-- `private/env/` には `~/.config/mugi/*.env`、`private/dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。`mugi-misskey` には実値を置きません。
+- `mugi-memory` は Bot の記憶です。worker が実行のたびに commit / push します。
+- `MUGI_PRIVATE_BACKUP_DIR` には機密情報のバックアップを置きます。`env/` には `~/.config/mugi/*.env`、`dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。ディレクトリは 700、ファイルは 600 です。`mugi-misskey` には実値を置きません。
 
 ## Webhook と streaming の並行運用
 

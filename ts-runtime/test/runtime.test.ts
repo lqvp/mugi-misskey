@@ -10,6 +10,7 @@ process.env.MUGI_ENV_DIR = path.join(root, '.config/mugi');
 process.env.MUGI_STATE_DIR = path.join(root, 'state');
 process.env.MUGI_RUNTIME_DIR = path.join(root, 'runtime');
 process.env.MUGI_MEMORY_DIR = path.join(root, 'memory');
+process.env.MUGI_PRIVATE_BACKUP_DIR = path.join(root, 'private-backup');
 process.env.DSH_HOME = path.join(root, 'dsh-home');
 process.env.MISSKEY_HOST = 'https://example.test';
 process.env.BOT_USERNAME = 'examplebot';
@@ -29,6 +30,7 @@ const scheduler = await import('../src/scheduler.ts');
 const retention = await import('../src/retention.ts');
 const worker = await import('../src/worker.ts');
 const dsh_runner = await import('../src/dsh_runner.ts');
+const sync = await import('../src/sync.ts');
 
 const calls: Array<{ url: string; body: any }> = [];
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -284,6 +286,28 @@ test('normal jobs do not receive harness write dirs', () => {
   assert.equal(empty.includes(config.PLUGIN_DIR), false);
   const explicit = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: [config.PLUGIN_DIR] });
   assert.equal(explicit.includes(config.PLUGIN_DIR), true);
+});
+
+test('private files sync outside the memory workspace with restrictive permissions', () => {
+  fs.mkdirSync(process.env.MUGI_ENV_DIR, { recursive: true });
+  fs.writeFileSync(path.join(process.env.MUGI_ENV_DIR, 'misskey.env'), 'MISSKEY_TOKEN=test\n');
+  const dshHome = process.env.DSH_HOME!;
+  const profileDir = path.join(dshHome, 'profiles', 'mugi');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(path.join(dshHome, '.credentials.yaml'), 'secret: test\n');
+  fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), 'x: 1\n');
+
+  sync.syncPrivateFiles();
+
+  assert.equal(fs.existsSync(path.join(process.env.MUGI_MEMORY_DIR!, 'private')), false);
+  const envFile = path.join(process.env.MUGI_PRIVATE_BACKUP_DIR!, 'env', 'misskey.env');
+  assert.equal(fs.existsSync(envFile), true);
+  assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(process.env.MUGI_PRIVATE_BACKUP_DIR!).mode & 0o777, 0o700);
+  assert.equal(
+    fs.statSync(path.join(process.env.MUGI_PRIVATE_BACKUP_DIR!, 'env')).mode & 0o777,
+    0o700,
+  );
 });
 
 test('worker blocks specified items without DSH', async () => {
