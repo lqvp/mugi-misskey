@@ -361,6 +361,21 @@ token はサービスを再起動すると変わります。
 - `mugi-memory` は Bot の記憶です。worker が実行のたびに commit / push します。
 - `MUGI_PRIVATE_BACKUP_DIR` には機密情報のバックアップを置きます。`env/` には `~/.config/mugi/*.env`、`dsh/` には `DSH_HOME/.credentials.yaml` と `profiles/*/` の設定が入ります。ディレクトリは 700、ファイルは 600 です。`mugi-misskey` には実値を置きません。
 
+### private の復元
+
+`private/` は `mugi-memory` の現在の作業ツリーに含めません。`MUGI_PRIVATE_BACKUP_DIR`（既定 `~/mugi/mugi-private-backup`）に 700/600 で保存します。過去履歴に残っている場合でも、現在の clone には含まれません。バックアップはローカルにあるため、必要なら別のディスクやリポジトリにも保管します。
+
+1. バックアップから戻す場合:
+   - `MUGI_PRIVATE_BACKUP_DIR/env/*.env` を `~/.config/mugi/` にコピーします。
+   - `MUGI_PRIVATE_BACKUP_DIR/dsh/credentials.yaml` を `DSH_HOME/.credentials.yaml` にコピーします。
+   - `MUGI_PRIVATE_BACKUP_DIR/dsh/` の設定と `profiles/<name>/` を `DSH_HOME/` にコピーします。
+   - ファイルの所有者とパーミッション（600）を確認します。
+2. 履歴から戻す場合:
+   - `git -C ~/mugi/mugi-memory log --all -- private` でコミットを探します。
+   - `git -C ~/mugi/mugi-memory checkout <commit> -- private` で取り出します。
+   - 必要なファイルを元の場所へコピーし、`git -C ~/mugi/mugi-memory rm -r private` で作業ツリーから外します。
+3. 復元後は `mugi-receiver` と `mugi-worker` を再起動し、health を確認します。
+
 ## Webhook と streaming の並行運用
 
 Webhook 受信と streaming 受信は、同じ preflight・gate・dedupe・SQLite キューを共有します。`stream-plugin` は Web ホストの常駐プラグインとして `main` チャンネルを購読し、Webhook が届かない `reaction` も `notification` から拾います。streaming は再送がないため、接続時に `notify-catchup` を10分レート制限で実行し、既存の `notify` ポーリング（6時間ごと）も catch-up として残します。
