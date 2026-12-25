@@ -28,6 +28,7 @@ const notify_scan = await import('../src/notify_scan.ts');
 const scheduler = await import('../src/scheduler.ts');
 const retention = await import('../src/retention.ts');
 const worker = await import('../src/worker.ts');
+const dsh_runner = await import('../src/dsh_runner.ts');
 
 const calls: Array<{ url: string; body: any }> = [];
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -267,6 +268,22 @@ test('worker dry-run marks a job done without DSH', async () => {
   await worker.processJob(job, db, true);
   assert.equal(db.counts().done, 1);
   db.close();
+});
+
+test('normal jobs do not receive harness write dirs', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    assert.deepEqual(worker.laneConfig({ kind }).addDirs, []);
+  }
+  assert.deepEqual(worker.laneConfig({ kind: 'self-improve' }).addDirs, [config.MEMORY_DIR]);
+  assert.deepEqual(worker.laneConfig({ kind: 'memory-organize' }).addDirs, []);
+
+  fs.mkdirSync(config.PLUGIN_DIR, { recursive: true });
+  const implicit = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: undefined });
+  assert.equal(implicit.includes(config.PLUGIN_DIR), false);
+  const empty = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: [] });
+  assert.equal(empty.includes(config.PLUGIN_DIR), false);
+  const explicit = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: [config.PLUGIN_DIR] });
+  assert.equal(explicit.includes(config.PLUGIN_DIR), true);
 });
 
 test('worker blocks specified items without DSH', async () => {

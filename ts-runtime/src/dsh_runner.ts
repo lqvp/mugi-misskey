@@ -80,7 +80,7 @@ function isMissingSession(outcome: any): boolean {
   return message.includes('session') && (message.includes('does not exist') || message.includes('unknown'));
 }
 
-type InvokeOptions = {
+export type InvokeOptions = {
   sessionId: string | null;
   jobId: number | null;
   workspace?: string;
@@ -89,6 +89,24 @@ type InvokeOptions = {
   maintenance?: boolean;
   timeout?: number;
 };
+
+export function buildInvokeArgs(options: Pick<InvokeOptions, 'sessionId' | 'addDirs'>): string[] {
+  const cmd = [
+    config.DSH_BIN,
+    '--profile', config.DSH_PROFILE,
+    '--permission-mode', 'workspace-write',
+    '--approval-policy', 'never',
+    '--add-dir', config.CACHE_DIR,
+  ];
+  const dirs = options.addDirs ?? [];
+  for (const dir of dirs) {
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cmd.push('--add-dir', dir);
+  }
+  cmd.push('--json');
+  if (options.sessionId) cmd.push('--session-id', options.sessionId);
+  cmd.push('-');
+  return cmd;
+}
 
 function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   config.ensureStateDirs();
@@ -105,20 +123,7 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   if (options.maintenance) env.MUGI_MAINTENANCE_MODE = '1';
   else delete env.MUGI_MAINTENANCE_MODE;
 
-  const cmd = [
-    config.DSH_BIN,
-    '--profile', config.DSH_PROFILE,
-    '--permission-mode', 'workspace-write',
-    '--approval-policy', 'never',
-    '--add-dir', config.CACHE_DIR,
-  ];
-  const dirs = options.addDirs === undefined || options.addDirs === null ? config.HARNESS_DIRS : options.addDirs;
-  for (const dir of dirs) {
-    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cmd.push('--add-dir', dir);
-  }
-  cmd.push('--json');
-  if (options.sessionId) cmd.push('--session-id', options.sessionId);
-  cmd.push('-');
+  const cmd = buildInvokeArgs(options);
   return new Promise((resolve, reject) => {
     const child = spawn(cmd[0], cmd.slice(1), {
       cwd: workspace,
