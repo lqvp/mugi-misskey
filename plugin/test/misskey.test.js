@@ -521,6 +521,17 @@ test('bumpAffinity caps positive deltas at +2 per day and resets the next day', 
   assert.equal(stored.users['@frank'].score, 4);
 });
 
+test('affinity caps consume only the applied amount near the score bounds', async () => {
+  const { client, socialDir } = await fixture({});
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({ users: { '@ivan': { score: 99, notes: '', last: null } } }),
+  );
+  const result = await client.bumpAffinity('@ivan', { delta: 5 });
+  assert.equal(result['@ivan'].score, 100);
+  assert.equal(result['@ivan'].plus_total, 1);
+});
+
 test('searchEmoji filters sensitive, category and query terms', async () => {
   const { client } = await fixture({
     emojis: async () => ({

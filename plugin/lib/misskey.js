@@ -516,7 +516,9 @@ export function createMisskeyClient(
     } else if (delta !== undefined && delta !== null) {
       const deltaValue = Number(delta);
       const current = Number(user.score || 0);
-      const base = Number.isFinite(current) ? current : 0;
+      const base = Number.isFinite(current)
+        ? Math.max(-100, Math.min(100, current))
+        : 0;
       let applied = Number.isFinite(deltaValue) ? deltaValue : 0;
       if (applied > 0) {
         const day = jstDate(now());
@@ -527,7 +529,7 @@ export function createMisskeyClient(
         const used = Number(user.plus_total || 0);
         const usedSafe = Number.isFinite(used) ? used : 0;
         const remaining = Math.max(0, DAILY_PLUS_CAP - usedSafe);
-        applied = Math.min(applied, remaining);
+        applied = Math.min(applied, remaining, Math.max(0, 100 - base));
         user.plus_total = usedSafe + applied;
       }
       user.score = Math.max(-100, Math.min(100, base + applied));
@@ -581,7 +583,9 @@ export function createMisskeyClient(
     };
     const timestamp = new Date(now()).toISOString();
     const currentScore = Number(user.score || 0);
-    const baseScore = Number.isFinite(currentScore) ? currentScore : 0;
+    const baseScore = Number.isFinite(currentScore)
+      ? Math.max(-100, Math.min(100, currentScore))
+      : 0;
     const day = jstDate(now());
     if (user.ignored_penalty_date !== day) {
       user.ignored_penalty_date = day;
@@ -590,7 +594,7 @@ export function createMisskeyClient(
     const used = Number(user.ignored_penalty_total || 0);
     const usedSafe = Number.isFinite(used) ? used : 0;
     const remaining = Math.max(0, DAILY_IGNORED_PENALTY_CAP - usedSafe);
-    const penalty = Math.min(IGNORED_REPLY_PENALTY, remaining);
+    const penalty = Math.min(IGNORED_REPLY_PENALTY, remaining, Math.max(0, baseScore + 100));
     if (penalty > 0) {
       user.score = Math.max(-100, Math.min(100, baseScore - penalty));
       user.ignored_penalty_total = usedSafe + penalty;
