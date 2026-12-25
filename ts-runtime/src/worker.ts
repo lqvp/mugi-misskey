@@ -45,7 +45,7 @@ function sessionKey(job: any): string | null {
   return null;
 }
 
-function laneConfig(job: any): any {
+export function laneConfig(job: any): any {
   if (job.kind === 'self-improve') {
     return {
       workspace: config.SELF_IMPROVE_WORKSPACE,
@@ -70,7 +70,7 @@ function laneConfig(job: any): any {
   }
   return {
     workspace: config.MEMORY_DIR,
-    addDirs: null,
+    addDirs: [],
     memoryDir: config.MEMORY_DIR,
     maintenance: false,
     fresh: false,
