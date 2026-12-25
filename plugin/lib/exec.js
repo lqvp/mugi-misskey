@@ -28,8 +28,8 @@ function numberOr(value, fallback) {
   return Number.isFinite(number) && number > 0 ? number : fallback;
 }
 
-export function buildReadOnlyHandlers({ client, fetchPublicPage, signal }) {
-  return {
+export function buildReadOnlyHandlers({ client, fetchPublicPage, signal, allowFetch = true }) {
+  const handlers = {
     async mugi_notifs(args = {}) {
       return client.notifs({ limit: numberOr(args.limit, 20), signal });
     },
@@ -71,15 +71,18 @@ export function buildReadOnlyHandlers({ client, fetchPublicPage, signal }) {
         signal,
       });
     },
-    async mugi_fetch(args = {}) {
+  };
+  if (allowFetch) {
+    handlers.mugi_fetch = async (args = {}) => {
       if (!args.url) throw new Error('mugi_fetch requires url');
       return fetchPublicPage(String(args.url), {
         maxChars: args.max_chars,
         timeoutMs: args.timeout_ms,
         signal,
       });
-    },
-  };
+    };
+  }
+  return handlers;
 }
 
 function stubSource(socketPath) {

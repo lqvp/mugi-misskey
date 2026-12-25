@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "cards": {
+    "twitter": {
+      "sha256": "0643b9b58e1a18ab77e652d8f6b49bcdb68b118e3c472189ec6d109be5244891",
+      "approved_by": "owner",
+      "approved_at": "2026-12-25T15:40:00+09:00",
+      "allow_fetch": true
+    }
+  }
+}
