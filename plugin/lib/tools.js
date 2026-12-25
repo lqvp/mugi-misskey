@@ -470,10 +470,10 @@ export function buildMugiTools({ defineTool, client }) {
   const execTool = define({
     name: 'mugi_exec',
     description:
-      'Run a short read-only JavaScript (ESM) script that calls mugi read tools over RPC. Import { mugi_notifs, mugi_thread, mugi_tl, mugi_relation, mugi_user, mugi_aff, mugi_emoji, mugi_fetch } from "./mugi_tools.mjs". Only console.log output returns; intermediate results stay out of the context. Use for 3+ read calls, loops, filtering or summaries. No Misskey writes, no persistent state, no recursive exec, no subagents and no secrets in the environment.',
+      'Run a read-only JavaScript (ESM) script that calls mugi read tools over RPC. Import { mugi_notifs, mugi_thread, mugi_tl, mugi_relation, mugi_user, mugi_aff, mugi_emoji, mugi_fetch } from "./mugi_tools.mjs". Only console.log output returns; intermediate results stay out of the context. Use for 3+ read calls, loops, filtering or summaries. No Misskey writes, no persistent state, no recursive exec and no secrets in the environment. This sandbox cannot itself call DSH subagents; use the main agent subagent tools for long-running or parallel work.',
     parameters: {
       code: { type: 'string', required: true, description: 'JavaScript module source. Use top-level await and console.log for the result.' },
-      timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 30000, max 30000).' },
+      timeout_ms: { type: 'number', description: 'Optional timeout in milliseconds. By default there is no timeout.' },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
