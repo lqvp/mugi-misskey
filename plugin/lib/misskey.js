@@ -20,7 +20,6 @@ const RECENT_EMOJI = 5;
 const USER_COOLDOWN_MS = 45 * 60 * 1000;
 const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
-const DAILY_NOTE_LIMIT = 30;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
 const SOCIAL_LOCK_STALE_MS = 60_000;
 const ALLOWED_UPLOAD_SEGMENTS = new Set(['assets', 'sandbox', 'diary']);
@@ -62,9 +61,6 @@ export function createSettings(config = {}, env = process.env) {
       config.cacheDir || env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
     ),
     userAgent: config.userAgent || 'mugi-dsh-plugin/1.0',
-    dailyNoteLimit: Number(
-      config.dailyNoteLimit || env.MUGI_DAILY_NOTE_LIMIT || DAILY_NOTE_LIMIT,
-    ),
     maintenanceMode: Boolean(
       config.maintenanceMode ?? env.MUGI_MAINTENANCE_MODE === '1',
     ),
@@ -400,7 +396,6 @@ export function createMisskeyClient(
     value.reactions ??= [];
     value.pending_replies ??= [];
     value.reply_reservations ??= [];
-    value.note_daily ??= { day: '', count: 0 };
     value.follows ??= [];
     return value;
   }
@@ -681,13 +676,8 @@ export function createMisskeyClient(
     } = args;
     const fileEntries = Array.isArray(file) ? file : [];
     const preparedFiles = fileEntries.map(prepareFileEntry);
-    const reservation = await withSocialLock(async () => {
+    await withSocialLock(async () => {
       const value = await readLedgerRaw();
-      const day = jstDay(now());
-      if (value.note_daily.day !== day) value.note_daily = { day, count: 0 };
-      if (value.note_daily.count >= settings.dailyNoteLimit) {
-        throw new Error(`refused: daily note limit reached (${settings.dailyNoteLimit}/day)`);
-      }
       if (reply && !force) {
         if (value.replied.includes(reply)) {
           throw new Error(
@@ -699,9 +689,7 @@ export function createMisskeyClient(
         }
         value.reply_reservations.push({ note_id: reply, t: now() / 1000 });
       }
-      value.note_daily.count += 1;
       await writeLedgerRaw(value);
-      return { day };
     });
     const params = { visibility };
     if (text !== undefined && text !== null) params.text = text;
@@ -768,9 +756,6 @@ export function createMisskeyClient(
           value.reply_reservations = value.reply_reservations.filter(
             (entry) => entry?.note_id !== reply,
           );
-          if (value.note_daily.day === reservation.day && value.note_daily.count > 0) {
-            value.note_daily.count -= 1;
-          }
           await writeLedgerRaw(value);
         }).catch(() => {});
       }

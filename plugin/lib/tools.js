@@ -169,7 +169,7 @@ export function buildMugiTools({ defineTool, client }) {
   const note = define({
     name: 'mugi_note',
     description:
-      'Post a Misskey note or reply. For replies, adds the @mention automatically, refuses a second reply to the same note unless force=true, and refuses non-mutual targets unless force=true. It also refuses secret values, uploads outside the allowed directories, visibility above the parent note, more than three mentions, and the daily note limit. Records the reply in ledger.json.',
+      'Post a Misskey note or reply. For replies, adds the @mention automatically, refuses a second reply to the same note unless force=true, and refuses non-mutual targets unless force=true. It also refuses secret values, uploads outside the allowed directories, visibility above the parent note, and more than three mentions. Records the reply in ledger.json.',
     parameters: {
       text: { type: 'string', description: 'Note body. Omit for a renote-only post.' },
       cw: { type: 'string', description: 'Content warning.' },
