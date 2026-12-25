@@ -385,10 +385,10 @@ export function buildMugiTools({ defineTool, client }) {
   const affinity = define({
     name: 'mugi_aff',
     description:
-      'Read or adjust a user affinity score in affinity.json. With no delta or set_score, returns the current entry. Zero or positive deltas resolve pending replies and clear unanswered state.',
+      'Read or adjust a user affinity score in affinity.json. With no delta or set_score, returns the current entry. Positive deltas are capped at +2 per user per day (JST). Zero or positive deltas resolve pending replies and clear unanswered state.',
     parameters: {
       acct: { type: 'string', required: true, description: 'Account key, e.g. @user@host.' },
-      delta: { type: 'number', description: 'Score change, clamped to -100..100.' },
+      delta: { type: 'number', description: 'Score change, clamped to -100..100. Positive changes are capped at +2 per user per day (JST).' },
       set_score: { type: 'number', description: 'Set the score directly (owner only).' },
       note: { type: 'string', description: 'Short note to store (at least 8 characters).' },
     },
@@ -407,15 +407,15 @@ export function buildMugiTools({ defineTool, client }) {
   const checkReplies = define({
     name: 'mugi_check_replies',
     description:
-      'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries, lowers the score by 2 for each ignored reply, and records a soft unanswered counter; after consecutive ignores it returns a soft_pause_until. Do not proactively engage a user while soft_pause_until is in the future.',
+      'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries, lowers the score by 2 for each ignored reply (capped at -4 per user per day, JST), and records a soft unanswered counter; after consecutive ignores it returns a soft_pause_until. Do not proactively engage a user while soft_pause_until is in the future.',
     parameters: {
-      hours: { type: 'number', description: 'Age threshold in hours (default 24).' },
+      hours: { type: 'number', description: 'Age threshold in hours (default 12).' },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
       return text(
         await client.checkPendingReplies({
-          hours: args.hours ?? 24,
+          hours: args.hours ?? 12,
           signal: exec?.signal,
         }),
       );

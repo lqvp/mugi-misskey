@@ -32,7 +32,7 @@ function fakeFetch(routes) {
   return impl;
 }
 
-async function fixture(routes, overrides = {}) {
+async function fixture(routes, overrides = {}, options = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mugi-plugin-'));
   const socialDir = path.join(root, 'social');
   const cacheDir = path.join(root, 'cache');
@@ -55,7 +55,7 @@ async function fixture(routes, overrides = {}) {
   const fetchImpl = fakeFetch(routes);
   const client = createMisskeyClient(settings, {
     fetchImpl,
-    now: () => 1_800_000_000_000,
+    now: options.now || (() => 1_800_000_000_000),
     sleep: async () => {},
   });
   return { root, socialDir, cacheDir, settings, client, fetchImpl };
@@ -433,11 +433,103 @@ test('bumpAffinity with a non-negative delta clears unanswered state and resolve
     }),
   );
   const result = await client.bumpAffinity('@erin', { delta: 3 });
-  assert.equal(result['@erin'].score, 23);
+  assert.equal(result['@erin'].score, 22);
+  assert.equal(result['@erin'].plus_total, 2);
   assert.equal(result['@erin'].unanswered, undefined);
   assert.equal(result['@erin'].soft_pause_until, undefined);
   const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
   assert.equal(ledger.pending_replies[0].resolved, true);
+});
+
+test('checkPendingReplies defaults to a 12 hour threshold', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/show': async ({ noteId }) => ({
+      id: noteId,
+      reactionCount: 0,
+      repliesCount: 0,
+    }),
+  });
+  const nowMs = 1_800_000_000_000;
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [
+        { note_id: 'old', acct: '@gina', t: (nowMs - 13 * 3600 * 1000) / 1000, resolved: false },
+        { note_id: 'new', acct: '@gina', t: (nowMs - 6 * 3600 * 1000) / 1000, resolved: false },
+      ],
+    }),
+  );
+  const results = await client.checkPendingReplies();
+  assert.deepEqual(results.map((entry) => entry.note_id), ['old']);
+  const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
+  assert.equal(ledger.pending_replies.find((entry) => entry.note_id === 'old').ignored, true);
+  assert.equal(ledger.pending_replies.find((entry) => entry.note_id === 'new').resolved, false);
+  const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
+  assert.equal(affinity.users['@gina'].score, -2);
+});
+
+test('checkPendingReplies caps ignored penalties at -4 per day', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/show': async ({ noteId }) => ({
+      id: noteId,
+      reactionCount: 0,
+      repliesCount: 0,
+    }),
+  });
+  const old = 1_800_000_000 - 48 * 3600;
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({ users: { '@henry': { score: 10, notes: '', last: null } } }),
+  );
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [
+        { note_id: 'ignored-1', acct: '@henry', t: old, resolved: false },
+        { note_id: 'ignored-2', acct: '@henry', t: old, resolved: false },
+        { note_id: 'ignored-3', acct: '@henry', t: old, resolved: false },
+      ],
+    }),
+  );
+  const results = await client.checkPendingReplies({ hours: 24 });
+  assert.equal(results.length, 3);
+  assert.equal(results.every((entry) => entry.status === 'ignored'), true);
+  const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
+  assert.equal(affinity.users['@henry'].score, 6);
+  assert.equal(affinity.users['@henry'].ignored_penalty_total, 4);
+  assert.equal(affinity.users['@henry'].unanswered, 3);
+  assert.ok(affinity.users['@henry'].soft_pause_until);
+});
+
+test('bumpAffinity caps positive deltas at +2 per day and resets the next day', async () => {
+  let nowMs = 1_800_000_000_000;
+  const { client, socialDir } = await fixture({}, {}, { now: () => nowMs });
+  const first = await client.bumpAffinity('@frank', { delta: 3 });
+  assert.equal(first['@frank'].score, 2);
+  assert.equal(first['@frank'].plus_total, 2);
+  const second = await client.bumpAffinity('@frank', { delta: 2 });
+  assert.equal(second['@frank'].score, 2);
+  nowMs += 24 * 60 * 60 * 1000;
+  const third = await client.bumpAffinity('@frank', { delta: 2 });
+  assert.equal(third['@frank'].score, 4);
+  assert.equal(third['@frank'].plus_total, 2);
+  const stored = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
+  assert.equal(stored.users['@frank'].score, 4);
+});
+
+test('affinity caps consume only the applied amount near the score bounds', async () => {
+  const { client, socialDir } = await fixture({});
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({ users: { '@ivan': { score: 99, notes: '', last: null } } }),
+  );
+  const result = await client.bumpAffinity('@ivan', { delta: 5 });
+  assert.equal(result['@ivan'].score, 100);
+  assert.equal(result['@ivan'].plus_total, 1);
 });
 
 test('searchEmoji filters sensitive, category and query terms', async () => {
