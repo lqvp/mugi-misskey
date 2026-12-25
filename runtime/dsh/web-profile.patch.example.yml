@@ -160,7 +160,7 @@
     exposeTools: true
     webSearch:
       enabled: true
-      autoSelect: true
+      autoSelect: false
     webFetch:
       enabled: false
       autoSelect: false
@@ -171,9 +171,32 @@
       idleMinutes: 60
     debug: false
     baseUrl: http://rustxng.example.com:29483
+- id: dsh-web-search
+  config:
+    enabled: true
+    debug: false
+    kagi:
+      apiKeyEnv: KAGI_SEARCH_API_KEY
+      baseUrl: https://kagi.com/api/v1
+      timeoutMs: 20000
+      safeSearch: true
+      region: ""
+    rustxng:
+      baseUrl: http://rustxng.example.com:29483
+      timeoutMs: 8000
+      language: ""
+      timeRange: ""
+      safeSearch: -1
+      categories: []
+    chain:
+      order: kagi,rustxng
+      minResults: 3
+      promoteOnError: true
+      promoteOnEmpty: true
+      totalTimeoutMs: 30000
 - id: web
   config:
-    searchProvider: rustxng
+    searchProvider: chain
     fetchProvider: http
 - insert:
     - id: browser-use
