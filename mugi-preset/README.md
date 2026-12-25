@@ -28,7 +28,7 @@ Use the preset in the `~/mugi/mugi-memory` workspace. The persona reads
 `files/misskey-social/PLAYBOOK.md` and `MEMORY.md` from that workspace.
 
 The preset includes the standard agent tools. The `mugi_*` tools come from the
-Host-level `mugi-dsh-plugin`, and the browser-use plugins and RustXNG web search
+Host-level `mugi-dsh-plugin`, and the browser-use plugins and Kagi / RustXNG web search
 are installed in the Web profile, so they are available to the preset too. They
 are therefore available to other Web sessions in this owner-only profile as
 well.
