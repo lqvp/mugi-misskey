@@ -183,3 +183,9 @@
       config:
         mode: launch
         headless: true
+
+- id: powercontext-dsh
+  name: powercontext-dsh
+  config:
+    baseUrl: http://127.0.0.1:8000
+    ownerLocal: true

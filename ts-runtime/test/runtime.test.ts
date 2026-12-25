@@ -31,6 +31,7 @@ const retention = await import('../src/retention.ts');
 const worker = await import('../src/worker.ts');
 const dsh_runner = await import('../src/dsh_runner.ts');
 const sync = await import('../src/sync.ts');
+const prompts = await import('../src/prompts.ts');
 
 const calls: Array<{ url: string; body: any }> = [];
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -329,4 +330,13 @@ test('worker blocks specified items without DSH', async () => {
   assert.equal(calls.length, 1);
   assert.equal(db.listJobs()[0].sync_status, 'skipped');
   db.close();
+});
+
+test('prompts include PowerContext read-only guidance', () => {
+  const webhook = prompts.build('webhook', { items: [] }, '2026-12-25T00:00:00+09:00');
+  assert.match(webhook, /PowerContext/);
+  assert.match(webhook, /search_memory/);
+  assert.match(webhook, /cannot write to PowerContext/);
+  const memoryOrganize = prompts.build('memory-organize', {}, '2026-12-25T00:00:00+09:00');
+  assert.match(memoryOrganize, /Do not modify PowerContext memories/);
 });

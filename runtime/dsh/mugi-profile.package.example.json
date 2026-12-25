@@ -5,7 +5,8 @@
     "@deepseek-ai/dsh-browser-use": "0.3.0-rc.2",
     "@deepseek-ai/dsh-experimental-browser-use-playwright-mcp": "0.3.0-rc.2",
     "dsh-rustxng": "github:kgmkm/dsh-rustxng",
-    "mugi-dsh-plugin": "link:/path/to/mugi-misskey/plugin"
+    "mugi-dsh-plugin": "link:/path/to/mugi-misskey/plugin",
+    "powercontext-dsh": "link:/path/to/powercontext/integrations/dsh/plugins/powercontext"
   },
   "dsh": {
     "profile": {
@@ -13,7 +14,8 @@
         "@deepseek-ai/dsh-base",
         "@deepseek-ai/dsh-headless",
         "dsh-rustxng",
-        "mugi-dsh-plugin"
+        "mugi-dsh-plugin",
+        "powercontext-dsh"
       ]
     }
   }
