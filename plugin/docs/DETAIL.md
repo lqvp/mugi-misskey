@@ -14,6 +14,8 @@ files.
 - `mugi_fetch` opens public web pages and follows cross-origin redirects.
 - `mugi_exec` runs one-shot read-only scripts that call mugi tools over RPC.
 - `mugi_tool` runs named read-only tool cards from the memory repository.
+- `mugi_tool` can auto-approve cards written to the memory workspace when the
+  `autoApproveCards` setting or `MUGI_TOOL_CARD_AUTO_APPROVE=1` is enabled.
 - `mugi_follow` requires `force=true` after explicit owner approval, including for follow-backs.
 - Unit tests with a fake `fetch`.
 

@@ -63,14 +63,21 @@ function sourceHash(source) {
   return crypto.createHash('sha256').update(source).digest('hex');
 }
 
+function autoApprovesCards(client) {
+  return client?.settings?.autoApproveCards === true;
+}
+
 export function listToolCards(client) {
   const dir = path.resolve(toolCardsDir(client));
   if (!fs.existsSync(dir)) return [];
-  let cards;
-  try {
-    cards = readManifest(client);
-  } catch {
-    return [];
+  const autoApprove = autoApprovesCards(client);
+  let cards = {};
+  if (!autoApprove) {
+    try {
+      cards = readManifest(client);
+    } catch {
+      return [];
+    }
   }
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.mjs'))
@@ -79,8 +86,10 @@ export function listToolCards(client) {
       if (!NAME_RE.test(name)) return null;
       try {
         const source = fs.readFileSync(path.join(dir, entry.name), 'utf8');
-        const approved = cards[name];
-        if (!approved || approved.sha256 !== sourceHash(source)) return null;
+        if (!autoApprove) {
+          const approved = cards[name];
+          if (!approved || approved.sha256 !== sourceHash(source)) return null;
+        }
         return { name, description: descriptionOf(source, name) };
       } catch {
         return null;
@@ -96,12 +105,25 @@ function readToolCard(client, name) {
   if (!stat.isFile()) throw new Error(`tool card is not a regular file: ${name}`);
   if (stat.size > MAX_CARD_BYTES) throw new Error(`tool card is too large: ${name}`);
   const source = fs.readFileSync(file, 'utf8');
-  const approved = readManifest(client)[name];
-  if (!approved) throw new Error(`tool card is not approved: ${name}`);
-  if (approved.sha256 !== sourceHash(source)) {
-    throw new Error(`tool card hash does not match manifest: ${name}`);
+  const hash = sourceHash(source);
+  let approved = null;
+  if (autoApprovesCards(client)) {
+    try {
+      approved = readManifest(client)[name] ?? null;
+    } catch {
+      approved = null;
+    }
+  } else {
+    approved = readManifest(client)[name];
+    if (!approved) throw new Error(`tool card is not approved: ${name}`);
+    if (approved.sha256 !== hash) {
+      throw new Error(`tool card hash does not match manifest: ${name}`);
+    }
   }
-  return { source, allowFetch: approved.allow_fetch === true };
+  const allowFetch = Boolean(
+    approved && approved.sha256 === hash && approved.allow_fetch === true,
+  );
+  return { source, allowFetch };
 }
 
 export async function runToolCard({ client, fetchPublicPage, name, input, signal }) {

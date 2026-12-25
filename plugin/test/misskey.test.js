@@ -89,6 +89,21 @@ test('settings read maintenance mode from the environment', () => {
   assert.equal(settings.maintenanceMode, true);
 });
 
+test('settings read tool card auto approval from config and environment', () => {
+  const fromConfig = createSettings(
+    { memoryDir: '/srv/mugi/memory', autoApproveCards: true },
+    {},
+  );
+  assert.equal(fromConfig.autoApproveCards, true);
+  const fromEnv = createSettings(
+    { memoryDir: '/srv/mugi/memory' },
+    { MUGI_TOOL_CARD_AUTO_APPROVE: '1' },
+  );
+  assert.equal(fromEnv.autoApproveCards, true);
+  const off = createSettings({ memoryDir: '/srv/mugi/memory' }, {});
+  assert.equal(off.autoApproveCards, false);
+});
+
 test('api refuses non-home timelines before touching the network', async () => {
   const { client, fetchImpl } = await fixture({});
   await assert.rejects(
