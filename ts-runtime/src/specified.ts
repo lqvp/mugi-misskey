@@ -34,9 +34,21 @@ export async function handleItem(jobStore: any, item: any, source = 'event'): Pr
   const day = config.jstDay();
   if (!jobStore.takeFixedReplySlot(day, item.actor_id, config.FIXED_REPLY_DAILY_LIMIT)) return true;
   try {
-    await misskey_api.api('notes/create', payload);
+    // A retry after an ambiguous response can create a duplicate DM.
+    await misskey_api.api('notes/create', payload, 5, false);
   } catch (error) {
-    jobStore.releaseFixedReply(key);
+    const outcomeUnknown =
+      !(error instanceof misskey_api.MisskeyApiError) || error.outcomeUnknown;
+    if (!outcomeUnknown) {
+      try {
+        jobStore.releaseFixedReply(key);
+        jobStore.releaseFixedReplySlot(day, item.actor_id);
+      } catch (releaseError) {
+        console.error('failed to release specified reply claim or slot', releaseError);
+      }
+    } else {
+      console.error('specified reply outcome unknown; keeping claim and slot', error);
+    }
     throw new SpecifiedReplyError('specified reply failed');
   }
   return true;

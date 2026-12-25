@@ -48,7 +48,7 @@ class EventTests(unittest.TestCase):
         }
         self.api_calls = []
 
-        def fake_api(endpoint, params, timeout=5):
+        def fake_api(endpoint, params, timeout=5, retry=True):
             self.api_calls.append((endpoint, params))
             return {}
 

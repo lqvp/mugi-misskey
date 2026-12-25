@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 import sqlite3
 from pathlib import Path
@@ -56,6 +57,27 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.store.take_daily_slot(day, "u1", 2))
         self.assertFalse(self.store.take_daily_slot(day, "u1", 2))
         self.assertEqual(self.store.daily_count(day, "u1"), 2)
+
+    def test_fixed_reply_slot_is_atomic_across_connections(self):
+        day = "2026-12-24"
+        other = JobStore(self.store.path)
+        barrier = threading.Barrier(2)
+        results = []
+
+        def take(store):
+            barrier.wait()
+            results.append(store.take_fixed_reply_slot(day, "u1", 1))
+
+        threads = [
+            threading.Thread(target=take, args=(self.store,)),
+            threading.Thread(target=take, args=(other,)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        other.close()
+        self.assertEqual(sorted(results), [False, True])
 
     def test_claim_order_uses_kind_priority(self):
         self.store.enqueue("wander", "w1", {})

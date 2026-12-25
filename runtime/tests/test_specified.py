@@ -23,7 +23,7 @@ class SpecifiedTests(unittest.TestCase):
         self.store = JobStore(Path(self.tmp.name) / "jobs.sqlite3")
         self.calls = []
 
-        def fake_api(endpoint, params, timeout=5):
+        def fake_api(endpoint, params, timeout=5, retry=True):
             self.calls.append((endpoint, params))
             return {}
 
@@ -76,6 +76,54 @@ class SpecifiedTests(unittest.TestCase):
                 specified.handle_item(self.store, item())
         self.assertTrue(specified.handle_item(self.store, item()))
         self.assertEqual(len(self.calls), 1)
+
+    def test_failure_releases_the_daily_slot(self):
+        calls = []
+        state = {"fail": True}
+
+        def fake_api(endpoint, params, timeout=5, retry=True):
+            if state["fail"]:
+                state["fail"] = False
+                raise misskey_api.MisskeyApiError("failed")
+            calls.append((endpoint, params))
+            return {}
+
+        with mock.patch.object(config, "FIXED_REPLY_DAILY_LIMIT", 1):
+            with mock.patch.object(misskey_api, "api", side_effect=fake_api):
+                with self.assertRaises(specified.SpecifiedReplyError):
+                    specified.handle_item(self.store, item(note_id="note1"))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note1")))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note2")))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["replyId"], "note1")
+
+    def test_unknown_outcome_keeps_claim_and_daily_slot(self):
+        calls = []
+
+        def fake_api(endpoint, params, timeout=5, retry=True):
+            calls.append((endpoint, params))
+            raise misskey_api.MisskeyApiError("timeout", outcome_unknown=True)
+
+        with mock.patch.object(config, "FIXED_REPLY_DAILY_LIMIT", 1):
+            with mock.patch.object(misskey_api, "api", side_effect=fake_api):
+                with self.assertRaises(specified.SpecifiedReplyError):
+                    specified.handle_item(self.store, item(note_id="note1"))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note1")))
+                self.assertTrue(specified.handle_item(self.store, item(note_id="note2")))
+        self.assertEqual(len(calls), 1)
+
+    def test_release_failure_still_raises_specified_error(self):
+        with mock.patch.object(
+            misskey_api,
+            "api",
+            side_effect=misskey_api.MisskeyApiError("failed"),
+        ), mock.patch.object(
+            self.store,
+            "release_fixed_reply",
+            side_effect=RuntimeError("release failed"),
+        ):
+            with self.assertRaises(specified.SpecifiedReplyError):
+                specified.handle_item(self.store, item())
 
 
 if __name__ == "__main__":
