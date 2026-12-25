@@ -53,6 +53,7 @@ test('buildMugiTools registers the expected tool names', () => {
       'mugi_check_replies',
       'mugi_api',
       'mugi_fetch',
+      'mugi_exec',
     ],
   );
 });
