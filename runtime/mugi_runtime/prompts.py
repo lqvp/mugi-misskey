@@ -128,6 +128,7 @@ Current time (JST): {now}
 
 WANDER = """Misskey wander for {bot} on {instance}.
 Notifications are handled by the webhook and notify jobs; do not scan all notifications here. Call mugi_check_replies.
+If mugi_check_replies returns a future soft_pause_until for a user, do not proactively reply to or mention that user; a reaction is enough. Do not use the numeric unanswered count as a reason.
 Then browse only the home timeline with mugi_tl (limit 30). Never browse local, hybrid, or global, even via mugi_api.
 Read files/misskey-social/persona.md, files/misskey-social/curiosity.md, and only the last 3 files in files/misskey-social/diary/. Use the item's suggested_mode, curiosity_path, diary_path, sandbox_dir, and soft_budget as loose hints. You may explore, create, and experiment in sandbox_dir; you may write a diary entry and update curiosity.md. The soft_budget is a guide, not a hard limit; decide for yourself. Keep files/misskey-social/wander.json recent to the last 200 entries and save any other memory files you update.
 {common}
