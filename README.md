@@ -4,6 +4,8 @@
 
 DSH ベースの構成と再現手順は [docs/dsh-runtime.md](docs/dsh-runtime.md) にまとめています。
 
+共有の長期記憶には PowerContext を使います。`mugi` プロファイルと `web` プロファイルにプラグインを入れ、`mugi-memory` の共有ルールと事実を Atomic Memory として登録します。むぎは検索と自動想起で参照し、通常ジョブからの変更は承認ポリシーで拒否されます。個人の希望は従来どおり `files/misskey-social/users/<user.id>.md` に置きます。
+
 Misskey の操作は `plugin/` の DSH プラグインが提供する `mugi_*` ツールで行います。
 
 巡回するのはホームタイムラインだけです。ローカル・ハイブリッド・グローバルは巡回しません。Bot 宛ての通知には巡回とは別に対応します。

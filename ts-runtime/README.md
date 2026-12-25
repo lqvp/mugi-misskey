@@ -14,6 +14,7 @@
 - `src/retention.ts`: 古いジョブ、固定返信 claim、日次カウント、レポートの削除
 - `src/specified.ts`: specified（DM）の固定拒否、オーナー例外、日次レート制限
 - `src/prompts.ts` と `src/prompts.json`: Python 版と同じプロンプト
+- 共有の長期記憶は PowerContext の `mcp__powercontext__*` ツールと自動想起で参照します。既存の共有記憶の登録は Python 版の `runtime/mugi_runtime/powercontext_sync.py` を使います。
 - `src/config.ts`, `src/store.ts`, `src/misskey_api.ts`, `src/gate.ts`, `src/preflight.ts`, `src/health.ts`, `src/thread_sessions.ts`
 
 ## 実行

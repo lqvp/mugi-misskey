@@ -104,7 +104,7 @@
 - id: agent-instructions
   disabled: true
 - id: skill
-  disabled: true
+  disabled: false
 - id: skill-filesystem
   disabled: true
 - id: tool-skill
@@ -112,7 +112,7 @@
 - id: upstream-skills
   disabled: true
 - id: commands
-  disabled: true
+  disabled: false
 - id: command-feedback
   disabled: true
 - id: command-compact
@@ -265,3 +265,9 @@
     provider: fork
     toolName: subagent_fork
     modelSelection: true
+
+- id: powercontext-dsh
+  name: powercontext-dsh
+  config:
+    baseUrl: http://127.0.0.1:8000
+    capturePrompts: false

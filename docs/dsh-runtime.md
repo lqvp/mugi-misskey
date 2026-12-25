@@ -210,6 +210,33 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `mugi` プロファイルには `dsh-rustxng` を入れ、`web.searchProvider` を `rustxng`、`fetchProvider` を `http` にしています。RustXNG は別プロセスで動かし、`baseUrl` で指定します。`web_search` は RustXNG 経由で動作し、`web_fetch` は HTTP のままです。`web` プロファイルにも同じ設定を入れています。例は `runtime/dsh/web-profile.patch.example.yml` にあります。`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が動くことを確認しました（2026-12-24）。
 
+### PowerContext（共有の長期記憶）
+
+むぎの `mugi` プロファイルと `web` プロファイルには、PowerContext の DSH プラグインを入れています。PowerContext は共有の長期記憶で、既存の `mugi-memory` のルールと事実を `Atomic Memory` として登録し、むぎは `mcp__powercontext__*` ツールと自動想起から参照します。
+
+- **Server**: 実行ホストの `~/.config/powercontext/server.env`（600）で `127.0.0.1:8000`、SQLite、MCP 有効、access mode は disabled にしています。systemd user unit は `powercontext.service` です。導入手順は次のとおりです。
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+cd ~/mugi/powercontext
+uv tool install --force ".[cli,server]"
+powercontext config validate --env-file ~/.config/powercontext/server.env
+powercontext service install --env-file ~/.config/powercontext/server.env
+powercontext service status
+```
+
+- **プラグイン**: リポジトリの `integrations/dsh/plugins/powercontext` を `dsh plugin --profile mugi add` と `dsh plugin --profile web add` で入れます。プラグインは `skills` と `commands` を注入するため、`mugi` プロファイルでは `skill` と `commands` を `disabled: false` にします。`mugi` の設定は `capturePrompts: false`（Misskey の入力を自動で Source にしない）、`web` の設定は `ownerLocal: true` です。`mugi` プロファイルへの変更は次のジョブから反映され、`web` プロファイルは `mugi-dsh-web.service` の再起動が必要です。
+- **Scope**: `~/mugi/mugi-memory` の絶対パスの SHA-256 を `dsh/workspace` の binding key にし、専用 Scope へ結びつけます。新しい Scope は `powercontext scope create --title ... --summary ... --idempotency-key ...` で作り、`powercontext scope binding set <scope_id> --integration dsh --kind workspace --external-id <hash>` で登録します。メンテナンス用の worktree は別の cwd なので Default Scope に解決されます。
+- **既存記憶の登録**: `runtime/mugi_runtime/powercontext_sync.py` が `MEMORY.md`、`files/misskey-social/{persona,PLAYBOOK,feedback}.md`、`repos/*.md`、`services/*.md` を読み、1 ルール 1 件の Atomic Memory として登録します。`users/`、`diary/`、状態 JSON、`export/`、`_archive/`、`sandbox/` は読みません。実行例は次のとおりです。
+
+```sh
+cd ~/mugi/runtime
+PYTHONPATH=. python3 -m mugi_runtime.powercontext_sync --memory-dir ~/mugi/mugi-memory --scope-id <scope_id> --update
+```
+
+- **むぎの利用**: むぎは過去の共有判断を `search_memory` や自動想起で確認します。通常ジョブは `--approval-policy never` で動くため、`remember_memory` などの変更系ツールは承認されず拒否されます。共有ルールは従来どおり `files/misskey-social/feedback.md` と `mugi-memory` のファイルに書き、個人の話し方の希望は `files/misskey-social/users/<user.id>.md` に置きます。PowerContext に秘密情報や個人の希望を入れません。
+- **注意**: Server は loopback で待ち受け、access mode は disabled です。別ホストから共有する場合は認証付きの到達経路が必要です。生成・埋め込み API は未設定なので、自動抽出は動きません。Source の自動記録は `mugi` では無効、`web` では有効です。
+
 ### 追いリプのまとめ
 
 webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mugi_thread` でトリガーノートのスレッドを再読し、作業中に届いた追いリプを同じ返信にまとめるよう指示しています。1 スレッド 1 リプとし、`files/misskey-social/state.json` や ledger で処理済みのノートには返信しません。並列の再読・検索には `subagent` / `subagent_fork` を使えます（`mugi` プロファイルで有効です）。同じ thread root のジョブは同じ DSH セッションを再開します。
@@ -252,6 +279,7 @@ GLM には読者、事実、むぎの今の気持ち、そのユーザーのユ�
 
 - Node.js 26 と pnpm
 - DSH 0.3.0-rc.2
+- uv（PowerContext の CLI と Server の導入に使う）
 - Python 3.12 以上
 - git、Cloudflare Tunnel または Tailscale Funnel
 - Misskey の Bot トークン、Fireworks API キー（別のプロバイダでも可）
@@ -281,6 +309,10 @@ cd ~/mugi/mugi-misskey
 dsh plugin --profile mugi add ./plugin
 dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 ```
+
+### 2b. PowerContext を入れる
+
+`mugi` プロファイルと `web` プロファイルに PowerContext を入れます。Server は `uv tool install --force ".[cli,server]"` で入れ、`~/.config/powercontext/server.env` を 600 で作って `powercontext service install --env-file ...` を実行します。プラグインは `powercontext` リポジトリの `integrations/dsh/plugins/powercontext` を `dsh plugin --profile mugi add` と `dsh plugin --profile web add` で追加します。`mugi` プロファイルでは `skill` と `commands` を有効にし、`powercontext-dsh` の `capturePrompts` を `false` にします。`web` プロファイルには `ownerLocal: true` を入れます。Scope の作成と binding、既存記憶の登録は「PowerContext（共有の長期記憶）」の節を参照してください。
 
 ### 3. 環境ファイルを置く
 
