@@ -407,7 +407,7 @@ export function buildMugiTools({ defineTool, client }) {
   const checkReplies = define({
     name: 'mugi_check_replies',
     description:
-      'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries and records a soft unanswered counter; after consecutive ignores it returns a soft_pause_until. Do not proactively engage a user while soft_pause_until is in the future.',
+      'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries, lowers the score by 2 for each ignored reply, and records a soft unanswered counter; after consecutive ignores it returns a soft_pause_until. Do not proactively engage a user while soft_pause_until is in the future.',
     parameters: {
       hours: { type: 'number', description: 'Age threshold in hours (default 24).' },
     },

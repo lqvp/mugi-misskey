@@ -18,6 +18,7 @@ const TIMELINE_ENDPOINTS = new Set([
 
 const RECENT_EMOJI = 5;
 const USER_COOLDOWN_MS = 45 * 60 * 1000;
+const IGNORED_REPLY_PENALTY = -2;
 const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
@@ -549,8 +550,13 @@ export function createMisskeyClient(
     const user = {
       ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
     };
+    user.score = Math.max(
+      -100,
+      Math.min(100, Number(user.score || 0) + IGNORED_REPLY_PENALTY),
+    );
     user.unanswered = Number(user.unanswered || 0) + 1;
     user.last_ignored_at = new Date(now()).toISOString();
+    user.last = user.last_ignored_at;
     if (user.unanswered >= 2) {
       user.soft_pause_until = new Date(now() + 24 * 60 * 60 * 1000).toISOString();
     }

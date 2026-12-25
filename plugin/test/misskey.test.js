@@ -326,11 +326,46 @@ test('checkPendingReplies penalizes ignored replies and resolves answered ones',
     ['ignored', 'responded'],
   );
   const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
-  assert.notEqual(affinity.users['@alice'].score, -2);
+  assert.equal(affinity.users['@alice'].score, -2);
   assert.equal(affinity.users['@alice'].unanswered, 1);
+  assert.ok(affinity.users['@alice'].last_ignored_at);
+  assert.equal(affinity.users['@alice'].last, affinity.users['@alice'].last_ignored_at);
   assert.equal(affinity.users['@bob'], undefined);
   const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
   assert.equal(ledger.pending_replies.every((entry) => entry.resolved), true);
+});
+
+test('checkPendingReplies clamps ignored penalties and soft-pauses consecutive ignores', async () => {
+  const { client, socialDir } = await fixture({
+    'notes/show': async ({ noteId }) => ({
+      id: noteId,
+      reactionCount: 0,
+      repliesCount: 0,
+    }),
+  });
+  const old = 1_800_000_000 - 48 * 3600;
+  await fs.writeFile(
+    path.join(socialDir, 'affinity.json'),
+    JSON.stringify({ users: { '@carol': { score: -99, notes: '', last: null } } }),
+  );
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [
+        { note_id: 'ignored-1', acct: '@carol', t: old, resolved: false },
+        { note_id: 'ignored-2', acct: '@carol', t: old, resolved: false },
+      ],
+    }),
+  );
+  const results = await client.checkPendingReplies({ hours: 24 });
+  assert.equal(results.length, 2);
+  assert.equal(results.every((entry) => entry.status === 'ignored'), true);
+  const affinity = JSON.parse(await fs.readFile(path.join(socialDir, 'affinity.json'), 'utf8'));
+  assert.equal(affinity.users['@carol'].score, -100);
+  assert.equal(affinity.users['@carol'].unanswered, 2);
+  assert.ok(affinity.users['@carol'].soft_pause_until);
 });
 
 test('searchEmoji filters sensitive, category and query terms', async () => {
