@@ -215,6 +215,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 - `dsh-web-search` の設定: `chain.order: kagi,rustxng`、`chain.minResults: 3`、`kagi.apiKeyEnv: KAGI_SEARCH_API_KEY`、`rustxng.baseUrl` は自分の RustXNG の URL にします。`web.searchProvider` は `chain`、`fetchProvider` は `http` です。
 - Kagi のキー: `mugi` プロファイルは headless で credentials サービスが無効になるため、`~/.config/mugi/dsh.env` の `KAGI_SEARCH_API_KEY` を使います。`web` プロファイルは `$DSH_HOME/.credentials.yaml` の `refs.KAGI_SEARCH_API_KEY` を使います。キーを更新するときは両方を合わせます。
 - 課金: Kagi 優先なので、通常の `web_search` は1回 $0.012 課金されます。Kagi が失敗・0件・3件未満のときは RustXNG も試し、最終的に条件を満たした1つのバックエンドの結果だけを返します（結果は混ぜません）。
+- プロンプト: worker が渡す共通プロンプト（`ts-runtime/src/prompts.json` と `runtime/mugi_runtime/prompts.py`）で、`web_search` は Kagi 優先→RustXNG フォールバック、`rustxng_search` / `rustxng_status` は RustXNG 直結だとむぎに伝えます。検索手段を聞かれたときに RustXNG だけと答えないようにするためです。
 
 設定例は `runtime/dsh/mugi-profile.patch.example.yml` と `runtime/dsh/web-profile.patch.example.yml` にあります。`dsh-rustxng` 0.5.5 のマニフェストは `profiles: ['web']` ですが、DSH 0.3.0-rc.2 の headless `mugi` プロファイルで `web_search` が動くことを確認しています（2026-12-24）。`dsh-web-search` のマニフェストも `profiles: ['web']` と宣言していますが、DSH 0.3.0-rc.2 の `mugi` プロファイルで Kagi 経由の検索を確認しています（2026-12-26）。
 
