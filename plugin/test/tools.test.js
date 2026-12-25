@@ -54,6 +54,7 @@ test('buildMugiTools registers the expected tool names', () => {
       'mugi_api',
       'mugi_fetch',
       'mugi_exec',
+      'mugi_tool',
     ],
   );
 });
