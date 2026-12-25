@@ -79,6 +79,28 @@ function laneConfig(job: any): any {
   };
 }
 
+/**
+ * Cheap pre-dispatch checks. Avoid spending an LLM turn when the runtime is
+ * obviously unable to run the job.
+ */
+export function runtimePreflight(job: any): string | null {
+  try {
+    fs.accessSync(config.DSH_BIN, fs.constants.X_OK);
+  } catch {
+    return `dsh binary is not executable: ${config.DSH_BIN}`;
+  }
+  if (!fs.existsSync(config.DSH_HOME) || !fs.statSync(config.DSH_HOME).isDirectory()) {
+    return `DSH home is missing: ${config.DSH_HOME}`;
+  }
+  const maintenance = job.kind === 'self-improve' || job.kind === 'memory-organize';
+  if (!maintenance) {
+    if (!config.MISSKEY_HOST) return 'MISSKEY_HOST is not set';
+    if (!config.MISSKEY_TOKEN) return 'MISSKEY_TOKEN is not set';
+    if (!config.BOT_USERNAME) return 'BOT_USERNAME is not set';
+  }
+  return null;
+}
+
 function gitOutput(workspace: string, args: string[]): string {
   const proc = spawnSync('git', ['-C', workspace, ...args], { encoding: 'utf8' });
   if (proc.status !== 0) throw new Error(proc.stderr || `git exited with ${proc.status}`);
@@ -274,6 +296,12 @@ export async function processJob(job: any, jobStore: store.JobStore, dryRun?: bo
     const message = 'circuit breaker: wander paused after recent failures or daily limit';
     warn(`job=${job.id} kind=wander skipped: ${message}`);
     jobStore.markFailed(job.id, message);
+    return;
+  }
+  const preflightError = runtimePreflight(job);
+  if (preflightError) {
+    errorLog(`runtime preflight job=${job.id} kind=${job.kind} error=${preflightError}`);
+    jobStore.markFailed(job.id, preflightError);
     return;
   }
   job = await prepareJob(job);

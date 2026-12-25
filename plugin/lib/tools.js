@@ -7,6 +7,7 @@
  */
 
 import { fetchPublicPage } from './web_fetch.js';
+import { buildReadOnlyHandlers, runExecScript } from './exec.js';
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -465,5 +466,23 @@ export function buildMugiTools({ defineTool, client }) {
     },
   });
 
-  return [notifs, thread, note, react, unreact, emoji, timeline, relation, follow, unfollow, user, affinity, checkReplies, api, fetchTool];
+  const execTool = define({
+    name: 'mugi_exec',
+    description:
+      'Run a short read-only JavaScript (ESM) script that calls mugi read tools over RPC. Import { mugi_notifs, mugi_thread, mugi_tl, mugi_relation, mugi_user, mugi_aff, mugi_emoji, mugi_fetch } from "./mugi_tools.mjs". Only console.log output returns; intermediate results stay out of the context. Use for 3+ read calls, loops, filtering or summaries. No Misskey writes, no persistent state, no recursive exec, no subagents and no secrets in the environment.',
+    parameters: {
+      code: { type: 'string', required: true, description: 'JavaScript module source. Use top-level await and console.log for the result.' },
+      timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 30000, max 30000).' },
+    },
+    output: TEXT_OUTPUT,
+    async execute(args, exec) {
+      const result = await runExecScript(args.code, {
+        handlers: buildReadOnlyHandlers({ client, fetchPublicPage, signal: exec?.signal }),
+        timeoutMs: args.timeout_ms,
+      });
+      return text(result);
+    },
+  });
+
+  return [notifs, thread, note, react, unreact, emoji, timeline, relation, follow, unfollow, user, affinity, checkReplies, api, fetchTool, execTool];
 }
