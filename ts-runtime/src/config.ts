@@ -36,6 +36,7 @@ const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const RUNTIME_DIR = process.env.MUGI_RUNTIME_DIR || path.join(HOME, 'mugi/runtime');
 export const MEMORY_DIR = process.env.MUGI_MEMORY_DIR || path.join(HOME, 'mugi/mugi-memory');
+export const PRIVATE_BACKUP_DIR = process.env.MUGI_PRIVATE_BACKUP_DIR || path.join(HOME, 'mugi/mugi-private-backup');
 export const MISSKEY_REPO_DIR = process.env.MUGI_MISSKEY_DIR || path.join(HOME, 'mugi/mugi-misskey');
 export const PLUGIN_DIR = process.env.MUGI_PLUGIN_DIR || path.join(HOME, 'mugi/dsh-plugin');
 export const DSH_HOME = process.env.DSH_HOME || path.join(HOME, '.local/share/mugi/dsh-home');
