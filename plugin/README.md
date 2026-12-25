@@ -84,9 +84,12 @@ or writes the token.
   `keep_ack=true`.
 - `mugi_tl` and `mugi_api` refuse the local, hybrid and global timeline
   endpoints.
-- `mugi_check_replies` resolves pending replies, subtracts 2 affinity for each
-  ignored reply (clamped to -100), and records a soft unanswered counter (and
-  a pause hint after consecutive ignores).
+- `mugi_check_replies` resolves pending replies (default 12 hours), subtracts
+  2 affinity for each ignored reply (clamped to -100 and capped at -4 per
+  user per day, JST), and records a soft unanswered counter (and a pause hint
+  after consecutive ignores).
+- Positive `mugi_aff` deltas are capped at +2 per user per day (JST). Zero or
+  positive deltas resolve pending replies and clear unanswered state.
 - With `MUGI_MAINTENANCE_MODE=1`, every `mugi_*` tool refuses before touching
   Misskey. The maintenance lanes can inspect memory files but cannot post,
   react, follow, or call `mugi_api`.

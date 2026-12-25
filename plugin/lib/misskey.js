@@ -18,7 +18,10 @@ const TIMELINE_ENDPOINTS = new Set([
 
 const RECENT_EMOJI = 5;
 const USER_COOLDOWN_MS = 45 * 60 * 1000;
-const IGNORED_REPLY_PENALTY = -2;
+const IGNORED_REPLY_PENALTY = 2;
+const DAILY_PLUS_CAP = 2;
+const DAILY_IGNORED_PENALTY_CAP = 4;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
@@ -26,6 +29,10 @@ const SOCIAL_LOCK_STALE_MS = 60_000;
 const ALLOWED_UPLOAD_SEGMENTS = new Set(['assets', 'sandbox', 'diary']);
 const FORBIDDEN_SEGMENTS = new Set(['private', '.git', '.env', 'node_modules']);
 const VISIBILITY_RANK = { specified: 0, followers: 1, home: 2, public: 3 };
+
+function jstDate(ms) {
+  return new Date(ms + JST_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 export class MisskeyApiError extends Error {
   constructor(message, { status, body } = {}) {
@@ -498,12 +505,32 @@ export function createMisskeyClient(
     const user = {
       ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
     };
+    const timestamp = new Date(now()).toISOString();
     if (acct === settings.masterAccount) {
       user.score = 100;
     } else if (setScore !== undefined && setScore !== null) {
-      user.score = Math.max(-100, Math.min(100, Number(setScore)));
+      const setValue = Number(setScore);
+      if (Number.isFinite(setValue)) {
+        user.score = Math.max(-100, Math.min(100, setValue));
+      }
     } else if (delta !== undefined && delta !== null) {
-      user.score = Math.max(-100, Math.min(100, Number(user.score || 0) + Number(delta)));
+      const deltaValue = Number(delta);
+      const current = Number(user.score || 0);
+      const base = Number.isFinite(current) ? current : 0;
+      let applied = Number.isFinite(deltaValue) ? deltaValue : 0;
+      if (applied > 0) {
+        const day = jstDate(now());
+        if (user.plus_date !== day) {
+          user.plus_date = day;
+          user.plus_total = 0;
+        }
+        const used = Number(user.plus_total || 0);
+        const usedSafe = Number.isFinite(used) ? used : 0;
+        const remaining = Math.max(0, DAILY_PLUS_CAP - usedSafe);
+        applied = Math.min(applied, remaining);
+        user.plus_total = usedSafe + applied;
+      }
+      user.score = Math.max(-100, Math.min(100, base + applied));
     }
     if (note) {
       const cleaned = String(note).split(/\s+/).join(' ').slice(0, 120);
@@ -513,7 +540,7 @@ export function createMisskeyClient(
         user.notes = cleaned;
       }
     }
-    user.last = new Date(now()).toISOString();
+    user.last = timestamp;
     affinity.users[acct] = user;
     return user;
   }
@@ -552,15 +579,25 @@ export function createMisskeyClient(
     const user = {
       ...(affinity.users[acct] || { score: 0, notes: '', last: null }),
     };
+    const timestamp = new Date(now()).toISOString();
     const currentScore = Number(user.score || 0);
     const baseScore = Number.isFinite(currentScore) ? currentScore : 0;
-    user.score = Math.max(
-      -100,
-      Math.min(100, baseScore + IGNORED_REPLY_PENALTY),
-    );
+    const day = jstDate(now());
+    if (user.ignored_penalty_date !== day) {
+      user.ignored_penalty_date = day;
+      user.ignored_penalty_total = 0;
+    }
+    const used = Number(user.ignored_penalty_total || 0);
+    const usedSafe = Number.isFinite(used) ? used : 0;
+    const remaining = Math.max(0, DAILY_IGNORED_PENALTY_CAP - usedSafe);
+    const penalty = Math.min(IGNORED_REPLY_PENALTY, remaining);
+    if (penalty > 0) {
+      user.score = Math.max(-100, Math.min(100, baseScore - penalty));
+      user.ignored_penalty_total = usedSafe + penalty;
+      user.last = timestamp;
+    }
     user.unanswered = Number(user.unanswered || 0) + 1;
-    user.last_ignored_at = new Date(now()).toISOString();
-    user.last = user.last_ignored_at;
+    user.last_ignored_at = timestamp;
     if (user.unanswered >= 2) {
       user.soft_pause_until = new Date(now() + 24 * 60 * 60 * 1000).toISOString();
     }
@@ -568,7 +605,7 @@ export function createMisskeyClient(
     return user;
   }
 
-  async function checkPendingReplies({ hours = 24, signal } = {}) {
+  async function checkPendingReplies({ hours = 12, signal } = {}) {
     return withSocialLock(async () => {
       const value = await readLedgerRaw();
       const affinity = await readAffinityRaw();
