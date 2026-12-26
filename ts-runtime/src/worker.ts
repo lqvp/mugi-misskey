@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import * as config from './config.ts';
+import { runCommand } from './command.ts';
+import type { CommandRunner } from './command.ts';
+import * as deploy from './deploy.ts';
 import * as dsh_runner from './dsh_runner.ts';
 import * as health from './health.ts';
 import * as misskey_api from './misskey_api.ts';
 import * as notify_scan from './notify_scan.ts';
 import * as preflight from './preflight.ts';
 import * as prompts from './prompts.ts';
+import * as self_improve from './self_improve.ts';
 import * as specified from './specified.ts';
 import * as store from './store.ts';
 import * as sync from './sync.ts';
@@ -103,24 +106,63 @@ export function runtimePreflight(job: any): string | null {
   return null;
 }
 
-function gitOutput(workspace: string, args: string[]): string {
-  const proc = spawnSync('git', ['-C', workspace, ...args], { encoding: 'utf8' });
-  if (proc.status !== 0) throw new Error(proc.stderr || `git exited with ${proc.status}`);
-  return (proc.stdout || '').trim();
+function gitOutput(workspace: string, args: string[], runner: CommandRunner = runCommand): string {
+  const result = runner('git', ['-C', workspace, ...args]);
+  if (result.status !== 0) throw new Error(result.stderr.trim() || `git exited with ${result.status}`);
+  return (result.stdout || '').trim();
 }
 
-function repoSnapshot(dir: string): string | null {
+function repoSnapshot(dir: string, runner: CommandRunner = runCommand): string | null {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
   try {
-    const head = gitOutput(dir, ['rev-parse', 'HEAD']);
-    const status = gitOutput(dir, ['status', '--porcelain']);
+    const head = gitOutput(dir, ['rev-parse', 'HEAD'], runner);
+    const status = gitOutput(dir, ['status', '--porcelain'], runner);
     return `${head}\n${status}`;
   } catch {
     return null;
   }
 }
 
-function maintenancePreflight(job: any): { context: any | null; error: string | null } {
+export type MainSnapshot = { head: string; branch: string; mainRef: string };
+
+/**
+ * The three main-repository values the self-improve agent must not move.
+ * The agent never gets write access to the main `.git`, so a difference here
+ * means a guardrail was bypassed.
+ */
+export function mainRepoSnapshot(dir: string, runner: CommandRunner = runCommand): MainSnapshot {
+  return {
+    head: gitOutput(dir, ['rev-parse', 'HEAD'], runner),
+    // `git branch --show-current` prints nothing on a detached HEAD; the
+    // symbolic name is what identifies the checked-out branch.
+    branch: gitOutput(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], runner),
+    mainRef: gitOutput(dir, ['rev-parse', 'refs/heads/main'], runner),
+  };
+}
+
+/**
+ * Self-improve preflight: rebuild the worktree from `origin/main` on a branch
+ * unique to this job, then record the snapshots the postflight compares.
+ */
+export function selfImprovePreflight(job: any, deps: { runner?: CommandRunner } = {}): any {
+  const runner = deps.runner ?? runCommand;
+  const workspace = config.SELF_IMPROVE_WORKSPACE;
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
+    throw new Error(`maintenance workspace missing: ${workspace}`);
+  }
+  const mainSnapshot = mainRepoSnapshot(config.MISSKEY_REPO_DIR, runner);
+  const branch = self_improve.branchNameForJob(job.id);
+  const { baseHead } = self_improve.prepareWorktree(workspace, branch, runner);
+  return {
+    workspace,
+    branch,
+    head: baseHead,
+    mainSnapshot,
+    memorySnapshot: repoSnapshot(config.MEMORY_DIR, runner),
+  };
+}
+
+function maintenancePreflight(job: any, runner: CommandRunner = runCommand): { context: any | null; error: string | null } {
   const workspace = laneConfig(job).workspace;
   if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
     return { context: null, error: `maintenance workspace missing: ${workspace}` };
@@ -128,9 +170,9 @@ function maintenancePreflight(job: any): { context: any | null; error: string | 
   let branch: string;
   let head: string;
   try {
-    gitOutput(workspace, ['rev-parse', '--show-toplevel']);
-    branch = gitOutput(workspace, ['branch', '--show-current']);
-    head = gitOutput(workspace, ['rev-parse', 'HEAD']);
+    gitOutput(workspace, ['rev-parse', '--show-toplevel'], runner);
+    branch = gitOutput(workspace, ['branch', '--show-current'], runner);
+    head = gitOutput(workspace, ['rev-parse', 'HEAD'], runner);
   } catch (error: any) {
     return { context: null, error: `maintenance workspace is not a git worktree: ${error.message}` };
   }
@@ -138,29 +180,47 @@ function maintenancePreflight(job: any): { context: any | null; error: string | 
     return { context: null, error: `maintenance workspace must be on a maintenance branch, got ${branch || 'detached'}` };
   }
   const context: any = { workspace, branch, head };
-  if (job.kind === 'self-improve') context.memorySnapshot = repoSnapshot(config.MEMORY_DIR);
+  if (job.kind === 'self-improve') context.memorySnapshot = repoSnapshot(config.MEMORY_DIR, runner);
   return { context, error: null };
 }
 
-function maintenancePostflight(job: any, context: any): string | null {
+export function maintenancePostflight(
+  job: any,
+  context: any,
+  deps: { runner?: CommandRunner; memorySnapshot?: () => string | null } = {},
+): string | null {
+  const runner = deps.runner ?? runCommand;
   const workspace = context.workspace;
   try {
-    const branch = gitOutput(workspace, ['branch', '--show-current']);
+    const branch = gitOutput(workspace, ['branch', '--show-current'], runner);
     if (branch !== context.branch) return `maintenance guard: branch changed from ${context.branch} to ${branch || 'detached'}`;
-    if (job.kind === 'self-improve' && context.memorySnapshot !== null && repoSnapshot(config.MEMORY_DIR) !== context.memorySnapshot) {
-      return 'maintenance guard: memory workspace changed during self-improve';
+    if (job.kind === 'self-improve') {
+      if (context.mainSnapshot) {
+        const current = mainRepoSnapshot(config.MISSKEY_REPO_DIR, runner);
+        for (const key of ['head', 'branch', 'mainRef'] as const) {
+          if (current[key] !== context.mainSnapshot[key]) {
+            return `maintenance guard: main repository ${key} changed from ${context.mainSnapshot[key]} to ${current[key]}`;
+          }
+        }
+      }
+      if (context.memorySnapshot !== null) {
+        const snapshot = deps.memorySnapshot ? deps.memorySnapshot() : repoSnapshot(config.MEMORY_DIR, runner);
+        if (snapshot !== context.memorySnapshot) {
+          return 'maintenance guard: memory workspace changed during self-improve';
+        }
+      }
     }
     if (job.kind !== 'memory-organize') return null;
     let base = 'origin/main';
     try {
-      gitOutput(workspace, ['rev-parse', '--verify', base]);
+      gitOutput(workspace, ['rev-parse', '--verify', base], runner);
     } catch {
       base = context.head;
     }
     const changed = new Set<string>();
-    const diff = gitOutput(workspace, ['diff', '--name-only', `${base}...HEAD`]);
+    const diff = gitOutput(workspace, ['diff', '--name-only', `${base}...HEAD`], runner);
     for (const line of diff.split(/\r?\n/)) if (line) changed.add(line);
-    const status = gitOutput(workspace, ['status', '--porcelain']);
+    const status = gitOutput(workspace, ['status', '--porcelain'], runner);
     for (const line of status.split(/\r?\n/)) {
       if (line.length < 4) continue;
       const raw = line.slice(3);
@@ -285,13 +345,41 @@ async function handleSpecified(job: any, jobStore: store.JobStore): Promise<bool
   return false;
 }
 
-export async function processJob(job: any, jobStore: store.JobStore, dryRun?: boolean): Promise<void> {
+export type ProcessJobDeps = {
+  finish?: (job: any, jobStore: store.JobStore) => Promise<{ restartRequested?: boolean }>;
+  runner?: CommandRunner;
+};
+
+export async function processJob(
+  job: any,
+  jobStore: store.JobStore,
+  dryRun?: boolean,
+  deps: ProcessJobDeps = {},
+): Promise<{ restartRequested?: boolean } | void> {
   const effectiveDryRun = dryRun ?? config.DRY_RUN;
   if (effectiveDryRun) {
-    const prompt = buildPrompt(job);
-    log(`dry-run job=${job.id} kind=${job.kind} session_key=${sessionKey(job)} prompt_chars=${prompt.length}`);
+    // A manual finish job has no DSH prompt of its own.
+    if (job.kind !== 'self-improve-finish') {
+      const prompt = buildPrompt(job);
+      log(`dry-run job=${job.id} kind=${job.kind} session_key=${sessionKey(job)} prompt_chars=${prompt.length}`);
+    }
     jobStore.markDone(job.id);
     return;
+  }
+  if (job.kind === 'self-improve-finish') {
+    const finish = deps.finish ?? ((target: any, store_: store.JobStore) => self_improve.processFinishJob(target, store_));
+    try {
+      const outcome = await finish(job, jobStore);
+      jobStore.markDone(job.id);
+      jobStore.markSync(job.id, 'skipped');
+      log(`done job=${job.id} kind=${job.kind} restart_requested=${Boolean(outcome?.restartRequested)}`);
+      return outcome?.restartRequested ? { restartRequested: true } : undefined;
+    } catch (error: any) {
+      const message = `${error?.name || 'Error'}: ${error?.message || error}`;
+      errorLog(`failed job=${job.id} kind=${job.kind} error=${message}`);
+      jobStore.markFailed(job.id, message);
+      return;
+    }
   }
   if (await handleSpecified(job, jobStore)) return;
   if (job.kind === 'wander' && health.wanderCircuitOpen(jobStore)) {
@@ -311,12 +399,23 @@ export async function processJob(job: any, jobStore: store.JobStore, dryRun?: bo
   const maintenance = Boolean(lane.maintenance);
   let maintenanceContext: any = null;
   if (maintenance) {
-    const preflightResult = maintenancePreflight(job);
-    maintenanceContext = preflightResult.context;
-    if (preflightResult.error) {
-      errorLog(`maintenance guard job=${job.id} kind=${job.kind} error=${preflightResult.error}`);
-      jobStore.markFailed(job.id, preflightResult.error);
-      return;
+    if (job.kind === 'self-improve') {
+      try {
+        maintenanceContext = selfImprovePreflight(job, { runner: deps.runner });
+      } catch (error: any) {
+        const message = `self-improve preflight failed: ${error?.message || error}`;
+        errorLog(`maintenance guard job=${job.id} kind=${job.kind} error=${message}`);
+        jobStore.markFailed(job.id, message);
+        return;
+      }
+    } else {
+      const preflightResult = maintenancePreflight(job, deps.runner);
+      maintenanceContext = preflightResult.context;
+      if (preflightResult.error) {
+        errorLog(`maintenance guard job=${job.id} kind=${job.kind} error=${preflightResult.error}`);
+        jobStore.markFailed(job.id, preflightResult.error);
+        return;
+      }
     }
   }
   const prompt = buildPrompt(job);
@@ -333,6 +432,9 @@ export async function processJob(job: any, jobStore: store.JobStore, dryRun?: bo
       maintenance,
       fresh: Boolean(lane.fresh),
       timeout: lane.timeout,
+      // The self-improve agent must not be able to reach GitHub or push over
+      // SSH: the runtime owns every commit, push, PR, and merge.
+      isolatedGithub: job.kind === 'self-improve',
     });
   } catch (error: any) {
     let message = `${error?.name || 'Error'}: ${error?.message || error}`;
@@ -349,11 +451,38 @@ export async function processJob(job: any, jobStore: store.JobStore, dryRun?: bo
   }
   if (maintenance) {
     const report = saveReport(job, result, maintenanceContext);
-    const guardError = maintenancePostflight(job, maintenanceContext);
+    const guardError = maintenancePostflight(job, maintenanceContext, { runner: deps.runner });
     if (guardError) {
       errorLog(`maintenance guard job=${job.id} kind=${job.kind} error=${guardError}`);
       jobStore.markFailed(job.id, guardError);
       return;
+    }
+    if (job.kind === 'self-improve') {
+      let outcome: self_improve.FinalizeOutcome;
+      try {
+        outcome = await self_improve.finalizeSelfImprove({
+          job,
+          result,
+          context: maintenanceContext,
+          reportPath: report,
+          jobStore,
+          runner: deps.runner,
+        });
+      } catch (error: any) {
+        const message = `${error?.name || 'Error'}: ${error?.message || error}`;
+        errorLog(`self-improve finalize failed job=${job.id} error=${message}`);
+        jobStore.markFailed(job.id, message);
+        return;
+      }
+      if (outcome.status === 'failed') {
+        errorLog(`failed job=${job.id} kind=${job.kind} error=${outcome.error}`);
+        jobStore.markFailed(job.id, outcome.error || 'self-improve pipeline failed');
+        return;
+      }
+      jobStore.markDone(job.id);
+      jobStore.markSync(job.id, 'skipped');
+      log(`done job=${job.id} kind=${job.kind} session=${result.session_id} report=${report || ''} restart_requested=${Boolean(outcome.restartRequested)}`);
+      return outcome.restartRequested ? { restartRequested: true } : undefined;
     }
     jobStore.markDone(job.id);
     jobStore.markSync(job.id, 'skipped');
@@ -411,6 +540,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Drain after a deploy: stop claiming jobs and wait for the restart unit's
+ * SIGTERM. Returns `true` when the signal arrived, `false` on timeout.
+ */
+export async function drainForRestart(
+  isStopping: () => boolean,
+  opts: { timeoutSeconds?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const timeoutSeconds = opts.timeoutSeconds ?? config.SELF_IMPROVE_RESTART_TIMEOUT_SECONDS;
+  const pollMs = opts.pollMs ?? 500;
+  const wait = opts.sleep ?? sleep;
+  const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
+  for (;;) {
+    if (isStopping()) return true;
+    if (Date.now() >= deadline) return false;
+    await wait(pollMs);
+  }
+}
+
 export async function runWorker(pollSeconds = 1): Promise<void> {
   config.ensureStateDirs();
   let lockFd: number;
@@ -437,7 +585,20 @@ export async function runWorker(pollSeconds = 1): Promise<void> {
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
   log(`worker started dry_run=${config.DRY_RUN} db=${config.DB_PATH}`);
+
+  // A previous worker may have been killed between writing the pending state
+  // and the restart unit finishing; re-run the verification once.
+  try {
+    if (deploy.readPending()) {
+      warn('deploy pending state found on startup; spawning deploy verify');
+      if (!deploy.spawnDeployVerify()) errorLog('deploy verify spawn failed on startup');
+    }
+  } catch (error: any) {
+    errorLog(`deploy pending check failed on startup: ${error?.message || error}`);
+  }
+
   let lastMaintenance = 0;
+  let restartRequested = false;
   try {
     while (!stopping) {
       const job = jobStore.claimNext();
@@ -451,7 +612,23 @@ export async function runWorker(pollSeconds = 1): Promise<void> {
         await sleep(pollSeconds * 1000);
         continue;
       }
-      await processJob(job, jobStore);
+      const outcome = await processJob(job, jobStore);
+      if (outcome?.restartRequested) {
+        restartRequested = true;
+        break;
+      }
+    }
+    if (restartRequested) {
+      // The job row is already done; hand the restart to a transient unit that
+      // runs outside this worker's cgroup, then wait to be replaced.
+      const spawned = deploy.spawnDeployVerify();
+      if (!spawned) errorLog('deploy verify spawn failed; the worker will exit non-zero after the drain timeout');
+      log('draining for restart');
+      const terminated = await drainForRestart(() => stopping);
+      if (!terminated) {
+        errorLog(`no SIGTERM within ${config.SELF_IMPROVE_RESTART_TIMEOUT_SECONDS}s; exiting non-zero so systemd restarts the worker`);
+        process.exitCode = 1;
+      }
     }
   } finally {
     jobStore.close();

@@ -91,6 +91,20 @@ export function enqueueSelfImprove(now: Date = config.jstNow()): string {
   return enqueueMaintenance('self-improve', config.SELF_IMPROVE_WORKSPACE, now);
 }
 
+export function enqueueSelfImproveFinish(pr: number): string {
+  if (!Number.isInteger(pr) || pr <= 0) {
+    throw new Error(`PR number must be a positive integer, got ${pr}`);
+  }
+  const key = `self-improve-finish:${pr}`;
+  const jobStore = new store.JobStore(config.DB_PATH);
+  try {
+    const [, created] = jobStore.enqueue('self-improve-finish', key, { pr, lane: 'self-improve-finish', trigger: 'manual' });
+    return created ? 'queued' : 'duplicate';
+  } finally {
+    jobStore.close();
+  }
+}
+
 export function enqueueMemoryOrganize(now: Date = config.jstNow()): string {
   return enqueueMaintenance('memory-organize', config.MEMORY_ORGANIZE_WORKSPACE, now);
 }
@@ -113,6 +127,11 @@ export async function mainWander(): Promise<void> {
 export function mainSelfImprove(): void {
   config.ensureStateDirs();
   enqueueSelfImprove();
+}
+
+export function mainSelfImproveFinish(pr: number): void {
+  config.ensureStateDirs();
+  enqueueSelfImproveFinish(pr);
 }
 
 export function mainMemoryOrganize(): void {

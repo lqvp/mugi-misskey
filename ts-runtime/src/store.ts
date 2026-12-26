@@ -8,8 +8,11 @@ const PRIORITY_BY_KIND: Record<string, number> = {
   notify: 20,
   wander: 0,
   'memory-organize': -10,
+  'self-improve-finish': -15,
   'self-improve': -20,
 };
+
+export { PRIORITY_BY_KIND };
 
 export type Job = {
   id: number;

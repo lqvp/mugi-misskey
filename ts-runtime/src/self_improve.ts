@@ -1,12 +1,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as config from './config.ts';
+import * as deploy from './deploy.ts';
+import * as dsh_runner from './dsh_runner.ts';
+import * as pr_pipeline from './pr_pipeline.ts';
 import { runCommand } from './command.ts';
 import type { CommandResult, CommandRunner } from './command.ts';
 import { getPullRequest } from './pr_pipeline.ts';
-import type { PrInfo } from './pr_pipeline.ts';
+import type { ChangedFile, PrCheck, PrInfo, ReviewVerdict } from './pr_pipeline.ts';
+import type { JobStore } from './store.ts';
 
 export const META_FILE = '.mugi-self-improve.json';
+
+export { deploy, pr_pipeline };
 
 export type SelfImproveMeta = {
   title: string;
@@ -125,6 +132,27 @@ export function removeMetaFile(workspace: string): void {
   fs.rmSync(path.join(workspace, META_FILE), { force: true });
 }
 
+/**
+ * List the files the agent changed in the worktree, ignoring the metadata file
+ * it writes for the runtime. `git status --porcelain` is used instead of a
+ * diff against a base commit because the agent may add, delete, or rename
+ * files and may not have committed anything.
+ */
+export function listChangedFiles(workspace: string, runner: CommandRunner = runCommand): string[] {
+  const result = git(workspace, ['status', '--porcelain'], runner);
+  requireOk(result, 'git status --porcelain');
+  const files: string[] = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    let entry = line.slice(3).trim();
+    if (entry.includes(' -> ')) entry = entry.slice(entry.lastIndexOf(' -> ') + 4).trim();
+    if (entry.startsWith('"') && entry.endsWith('"')) entry = entry.slice(1, -1);
+    if (!entry || entry === META_FILE) continue;
+    files.push(entry);
+  }
+  return files;
+}
+
 export function commitAndPush(workspace: string, branch: string, meta: SelfImproveMeta, runner: CommandRunner = runCommand): void {
   removeMetaFile(workspace);
   requireOk(git(workspace, ['add', '-A'], runner), 'git add -A');
@@ -172,4 +200,479 @@ function writeTempFile(prefix: string, name: string, content: string): string {
 
 function removeTempFile(file: string): void {
   fs.rmSync(path.dirname(file), { recursive: true, force: true });
+}
+
+// --- orchestration ---
+
+export type ReviewRunner = (prompt: string, options: any) => Promise<any>;
+
+export type DeployDeps = {
+  prepareDeploy: (
+    opts: { jobId: number; reportPath: string; mergeCommit: string },
+    paths?: deploy.DeployPaths,
+    runner?: CommandRunner,
+    extra?: { pendingFile?: string; now?: () => number; backupKeep?: number },
+  ) => { backupDir: string; previousCommit: string };
+  writePending: (pending: deploy.DeployPending, file?: string) => void;
+  appendReport: (file: string, section: string) => void;
+  readPending: (file?: string) => deploy.DeployPending | null;
+};
+
+export type FinalizeOptions = {
+  job: any;
+  result: any;
+  context: any;
+  reportPath: string | null;
+  jobStore: JobStore;
+  runner?: CommandRunner;
+  runReview?: ReviewRunner;
+  deploy?: DeployDeps;
+  sleep?: (ms: number) => Promise<void>;
+  autoMerge?: boolean;
+  repo?: string;
+  requiredChecks?: string[];
+  ciTimeoutSeconds?: number;
+};
+
+export type FinalizeOutcome = {
+  status: 'done' | 'failed';
+  error?: string;
+  restartRequested?: boolean;
+};
+
+export type FinishOptions = {
+  runner?: CommandRunner;
+  workspace?: string;
+  runReview?: ReviewRunner;
+  deploy?: DeployDeps;
+  sleep?: (ms: number) => Promise<void>;
+  autoMerge?: boolean;
+  repo?: string;
+  requiredChecks?: string[];
+  reportPath?: string | null;
+  ciTimeoutSeconds?: number;
+};
+
+type PipelineResult = { merged: boolean; restartRequested: boolean; failed: boolean; error?: string };
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function defaultDeployDeps(): DeployDeps {
+  return {
+    prepareDeploy: deploy.prepareDeploy,
+    writePending: deploy.writePending,
+    appendReport: deploy.appendReport,
+    readPending: deploy.readPending,
+  };
+}
+
+function defaultReviewRunner(prompt: string, options: any): Promise<any> {
+  return dsh_runner.runAgent(prompt, options);
+}
+
+function appendSection(reportPath: string | null, deps: DeployDeps, title: string, lines: string[]): void {
+  if (!reportPath) return;
+  try {
+    deps.appendReport(reportPath, `\n## ${title}\n\n${lines.join('\n')}\n`);
+  } catch (error: any) {
+    console.error(`could not append ${title} to ${reportPath}: ${error?.message ?? error}`);
+  }
+}
+
+function summarizeChecks(checks: PrCheck[]): string[] {
+  if (!checks.length) return ['- no checks reported'];
+  return checks.map((check) => `- ${check.name}: ${check.state} (${check.bucket})`);
+}
+
+function guardrailLines(files: ChangedFile[]): string[] {
+  return [
+    `- files: ${files.length}`,
+    `- lines: ${files.reduce((sum, file) => sum + file.additions + file.deletions, 0)}`,
+    ...files.map((file) => `- ${file.path} (+${file.additions}/-${file.deletions})`),
+  ];
+}
+
+function reviewComment(verdict: ReviewVerdict | null, approved: boolean, raw: string): string {
+  const lines = ['## Automated self-review', ''];
+  if (!verdict) {
+    lines.push('Verdict: **unparsable** (fail closed, not merged).', '', '```', raw.slice(0, 4000), '```');
+    return lines.join('\n');
+  }
+  lines.push(`Verdict: **${verdict.verdict}**${approved ? '' : ' (not merged)'}`, '', verdict.summary);
+  if (verdict.findings.length) {
+    lines.push('', 'Findings:');
+    for (const finding of verdict.findings) {
+      lines.push(`- ${finding.severity}: ${finding.file}:${finding.line} ${finding.comment}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Guardrail pre-check on the local worktree, before anything is committed or
+ * pushed. Only path patterns and the file count are checked here: the
+ * authoritative file/line limits run against the created PR.
+ */
+export function checkLocalGuardrails(files: string[], maxFiles: number = config.SELF_IMPROVE_MAX_FILES): string[] {
+  const errors: string[] = [];
+  if (files.length === 0) errors.push('no files changed');
+  if (files.length > maxFiles) errors.push(`too many files changed: ${files.length} > ${maxFiles}`);
+  for (const file of files) {
+    errors.push(...pr_pipeline.validateChangedFiles([{ path: file, additions: 0, deletions: 0 }], {
+      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
+      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
+      maxFiles: Number.MAX_SAFE_INTEGER,
+      maxLines: Number.MAX_SAFE_INTEGER,
+    }));
+  }
+  return errors;
+}
+
+/**
+ * Diff of the PR as GitHub computes it (base...head), so the reviewer sees
+ * exactly what would be merged. Falls back to the local two-dot diff when the
+ * merge base is not reachable in the worktree.
+ */
+function reviewDiff(repo: string, pr: PrInfo, workspace: string, runner: CommandRunner): string {
+  const ghResult = runner('gh', ['pr', 'diff', String(pr.number), '--repo', repo]);
+  if (ghResult.status === 0 && ghResult.stdout.trim()) return ghResult.stdout;
+  const local = git(workspace, ['diff', `${pr.baseRefOid}...${pr.headRefOid}`], runner);
+  requireOk(local, 'git diff for review');
+  return local.stdout;
+}
+
+/**
+ * Best-effort removal of the merged head branch. The branch is not required
+ * for the deploy, so a failure is reported and ignored.
+ */
+function deleteRemoteBranch(branch: string, runner: CommandRunner): string | null {
+  const result = runner('git', ['push', 'origin', '--delete', branch]);
+  return result.status === 0 ? null : (result.stderr || result.stdout).trim();
+}
+
+async function runPipeline(opts: {
+  repo: string;
+  pr: PrInfo;
+  jobId: number;
+  workspace: string;
+  reportPath: string | null;
+  runner: CommandRunner;
+  runReview: ReviewRunner;
+  deployDeps: DeployDeps;
+  sleep: (ms: number) => Promise<void>;
+  autoMerge: boolean;
+  requiredChecks: string[];
+  ciTimeoutSeconds: number;
+}): Promise<PipelineResult> {
+  const { repo, workspace, reportPath, runner, runReview, deployDeps, sleep } = opts;
+  const expected = { head: opts.pr.headRefOid, base: opts.pr.baseRefOid };
+
+  // `mergeable` is UNKNOWN on a freshly created PR, so CI runs first: the wait
+  // re-reads the PR on every poll and pins head and base to the reviewed commit.
+  let finalPr: PrInfo;
+  let checks: PrCheck[];
+  try {
+    const state = await pr_pipeline.waitForChecks(
+      () => ({
+        pr: getPullRequest(repo, opts.pr.number, runner),
+        checks: pr_pipeline.listChecks(repo, opts.pr.number, runner),
+      }),
+      {
+        requiredChecks: opts.requiredChecks,
+        expectedHead: expected.head,
+        expectedBase: expected.base,
+        timeoutSeconds: opts.ciTimeoutSeconds,
+        intervalSeconds: config.SELF_IMPROVE_CI_POLL_SECONDS,
+        sleep,
+      },
+    );
+    finalPr = state.pr;
+    checks = state.checks;
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'CI checks', [
+      `- pr: ${opts.pr.url}`,
+      `- error: ${error?.message ?? error}`,
+    ]);
+    return { merged: false, restartRequested: false, failed: true, error: `CI checks did not pass: ${error?.message ?? error}` };
+  }
+
+  appendSection(reportPath, deployDeps, 'CI checks', [
+    `- pr: ${finalPr.url}`,
+    `- head: ${finalPr.headRefOid}`,
+    `- base: ${finalPr.baseRefOid}`,
+    ...summarizeChecks(checks),
+  ]);
+
+  const guardrailErrors = [
+    ...pr_pipeline.validatePrInfo(finalPr, { baseBranch: 'main' }),
+    ...pr_pipeline.validateChangedFiles(finalPr.files, {
+      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
+      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
+      maxFiles: config.SELF_IMPROVE_MAX_FILES,
+      maxLines: config.SELF_IMPROVE_MAX_LINES,
+    }),
+  ];
+  appendSection(reportPath, deployDeps, 'Guardrails', [
+    ...guardrailLines(finalPr.files),
+    ...(guardrailErrors.length ? guardrailErrors.map((error) => `- error: ${error}`) : ['- passed']),
+  ]);
+  if (guardrailErrors.length) {
+    appendSection(reportPath, deployDeps, 'Guardrails failed', [
+      '- PR left open for owner review',
+      ...guardrailErrors.map((error) => `- ${error}`),
+    ]);
+    return { merged: false, restartRequested: false, failed: true, error: `guardrails failed: ${guardrailErrors.join('; ')}` };
+  }
+  if (!opts.autoMerge) {
+    appendSection(reportPath, deployDeps, 'Auto merge disabled', ['- PR left open for owner review']);
+    return { merged: false, restartRequested: false, failed: false };
+  }
+
+  // Review the exact commit that will be merged.
+  try {
+    prepareReviewCheckout(workspace, finalPr.headRefName, finalPr.headRefOid, runner);
+  } catch (error: any) {
+    return { merged: false, restartRequested: false, failed: true, error: `review checkout failed: ${error?.message ?? error}` };
+  }
+
+  const reviewPrompt = pr_pipeline.buildReviewPrompt({
+    pr: finalPr,
+    diff: reviewDiff(repo, finalPr, workspace, runner),
+    files: finalPr.files,
+    checks,
+    guardrailErrors,
+  });
+
+  let reviewText = '';
+  try {
+    const reviewResult = await runReview(reviewPrompt, {
+      jobId: null,
+      dryRun: false,
+      workspace,
+      addDirs: [],
+      memoryDir: config.MEMORY_DIR,
+      maintenance: true,
+      fresh: true,
+      timeout: config.SELF_IMPROVE_REVIEW_TIMEOUT_SECONDS,
+      permissionMode: 'read-only',
+      patches: [config.SELF_IMPROVE_REVIEW_PATCH],
+      isolatedGithub: true,
+    });
+    reviewText = String(reviewResult?.text ?? '');
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Review', [`- failed: ${error?.message ?? error}`]);
+    return { merged: false, restartRequested: false, failed: true, error: `review failed: ${error?.message ?? error}` };
+  }
+
+  const verdict = pr_pipeline.parseReviewVerdict(reviewText);
+  const approved = verdict !== null
+    && verdict.verdict === 'approve'
+    && !pr_pipeline.hasBlockingFindings(verdict);
+  appendSection(reportPath, deployDeps, 'Review', [
+    `- verdict: ${verdict ? verdict.verdict : 'unparsable'}`,
+    `- summary: ${verdict ? verdict.summary : reviewText.slice(0, 500)}`,
+    ...(verdict?.findings ?? []).map((f) => `- ${f.severity}: ${f.file}:${f.line} ${f.comment}`),
+  ]);
+  // The PR author and the reviewer share one account, so the verdict is
+  // recorded as a comment instead of a GitHub review. A comment failure never
+  // changes the merge decision; it is reported instead.
+  try {
+    pr_pipeline.commentOnPullRequest(repo, finalPr.number, reviewComment(verdict, approved, reviewText), runner);
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Review comment', [`- failed: ${error?.message ?? error}`]);
+  }
+  if (!approved) {
+    appendSection(reportPath, deployDeps, 'Merge skipped', ['- review did not approve; PR left open']);
+    return { merged: false, restartRequested: false, failed: false };
+  }
+
+  let merged: PrInfo;
+  try {
+    merged = pr_pipeline.mergePullRequest(repo, finalPr.number, expected, runner);
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Merge failed', [
+      `- pr: ${finalPr.url}`,
+      `- error: ${error?.message ?? error}`,
+      '- PR left open for owner review',
+    ]);
+    return { merged: false, restartRequested: false, failed: true, error: `merge failed: ${error?.message ?? error}` };
+  }
+  const mergeCommit = merged.mergeCommit?.oid ?? '';
+  appendSection(reportPath, deployDeps, 'Merge', [
+    `- pr: ${merged.url}`,
+    `- merge commit: ${mergeCommit}`,
+  ]);
+  if (!mergeCommit || !reportPath) {
+    return { merged: true, restartRequested: false, failed: true, error: 'merge did not produce a merge commit' };
+  }
+
+  const deleteError = deleteRemoteBranch(finalPr.headRefName, runner);
+  if (deleteError) {
+    appendSection(reportPath, deployDeps, 'Branch cleanup', [
+      `- branch: ${finalPr.headRefName}`,
+      `- error: ${deleteError}`,
+    ]);
+  }
+
+  let prepared: { backupDir: string; previousCommit: string };
+  try {
+    prepared = deployDeps.prepareDeploy({ jobId: opts.jobId, reportPath, mergeCommit });
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Deploy preparation failed', [
+      `- merge commit: ${mergeCommit}`,
+      `- error: ${error?.message ?? error}`,
+    ]);
+    return { merged: true, restartRequested: false, failed: true, error: `deploy preparation failed: ${error?.message ?? error}` };
+  }
+  deployDeps.writePending({
+    jobId: opts.jobId,
+    reportPath,
+    backupDir: prepared.backupDir,
+    previousCommit: prepared.previousCommit,
+    mergeCommit,
+    services: [...config.DEPLOY_SERVICES],
+    createdAt: Date.now(),
+    attempts: 1,
+  });
+  appendSection(reportPath, deployDeps, 'Deploy pending', [
+    `- merge commit: ${mergeCommit}`,
+    `- previous commit: ${prepared.previousCommit}`,
+    `- backup: ${prepared.backupDir}`,
+    `- services: ${config.DEPLOY_SERVICES.join(', ')}`,
+    '- health and rollback are handled by the deploy-verify unit',
+  ]);
+  return { merged: true, restartRequested: true, failed: false };
+}
+
+/**
+ * Post-agent pipeline for a `self-improve` job: validate the metadata, commit,
+ * push, open the PR, then (optionally) wait for CI, review, merge, and prepare
+ * the deploy. Never touches the job row: the worker marks it done or failed.
+ */
+export async function finalizeSelfImprove(opts: FinalizeOptions): Promise<FinalizeOutcome> {
+  const runner = opts.runner ?? runCommand;
+  const deployDeps = opts.deploy ?? defaultDeployDeps();
+  const autoMerge = opts.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE;
+  const repo = opts.repo ?? config.SELF_IMPROVE_REPO;
+  const workspace: string = opts.context?.workspace ?? config.SELF_IMPROVE_WORKSPACE;
+  const branch: string = opts.context?.branch ?? '';
+  const reportPath = opts.reportPath ?? null;
+  const jobId = opts.job?.id ?? 0;
+
+  const changed = listChangedFiles(workspace, runner);
+  if (changed.length === 0) {
+    appendSection(reportPath, deployDeps, 'No changes', [
+      '- the agent made no changes; no commit, branch, or PR was created',
+    ]);
+    return { status: 'done' };
+  }
+
+  let meta: SelfImproveMeta | null;
+  try {
+    meta = readMetaFile(workspace);
+  } catch (error: any) {
+    return { status: 'failed', error: `self-improve metadata is invalid: ${error?.message ?? error}` };
+  }
+  if (!meta) {
+    return { status: 'failed', error: `self-improve metadata file is missing: ${path.join(workspace, META_FILE)}` };
+  }
+
+  const localErrors = checkLocalGuardrails(changed);
+  if (localErrors.length) {
+    appendSection(reportPath, deployDeps, 'Guardrails', [
+      ...changed.map((file) => `- ${file}`),
+      ...localErrors.map((error) => `- error: ${error}`),
+    ]);
+    return { status: 'failed', error: `guardrails failed: ${localErrors.join('; ')}` };
+  }
+
+  let pr: PrInfo;
+  try {
+    commitAndPush(workspace, branch, meta, runner);
+    pr = createPullRequest(repo, branch, meta, workspace, runner);
+  } catch (error: any) {
+    return { status: 'failed', error: `commit/push/PR failed: ${error?.message ?? error}` };
+  }
+  appendSection(reportPath, deployDeps, 'Pull request', [
+    `- pr: ${pr.url}`,
+    `- branch: ${pr.headRefName}`,
+    `- head: ${pr.headRefOid}`,
+    `- base: ${pr.baseRefOid}`,
+    `- tests: ${meta.tests.join(' | ') || 'none reported'}`,
+  ]);
+  if (!autoMerge) {
+    appendSection(reportPath, deployDeps, 'Auto merge disabled', ['- PR left open for owner review']);
+    return { status: 'done' };
+  }
+
+  const result = await runPipeline({
+    repo,
+    pr,
+    jobId,
+    workspace,
+    reportPath,
+    runner,
+    runReview: opts.runReview ?? defaultReviewRunner,
+    deployDeps,
+    sleep: opts.sleep ?? defaultSleep,
+    autoMerge,
+    requiredChecks: opts.requiredChecks ?? config.SELF_IMPROVE_REQUIRED_CHECKS,
+    ciTimeoutSeconds: opts.ciTimeoutSeconds ?? config.SELF_IMPROVE_CI_TIMEOUT_SECONDS,
+  });
+  if (result.failed) return { status: 'failed', error: result.error };
+  return { status: 'done', restartRequested: result.restartRequested || undefined };
+}
+
+/**
+ * Manual `finish-pr` pipeline for a PR that already exists (for example the
+ * legacy `chore/self-improve` branch). Nothing is committed or created; the
+ * worktree is checked out at the PR head so the reviewer sees that commit.
+ */
+export async function processFinishJob(
+  job: any,
+  _jobStore: JobStore,
+  deps: FinishOptions = {},
+): Promise<{ restartRequested?: boolean }> {
+  const prNumber = Number(job?.payload?.pr);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`finish-pr job has no valid PR number: ${JSON.stringify(job?.payload ?? null)}`);
+  }
+  const runner = deps.runner ?? runCommand;
+  const workspace = deps.workspace ?? config.SELF_IMPROVE_WORKSPACE;
+  const reportPath = deps.reportPath === undefined
+    ? path.join(config.REPORT_DIR, `${job?.kind || 'self-improve-finish'}-${job?.id ?? 0}.md`)
+    : deps.reportPath;
+  const repo = deps.repo ?? config.SELF_IMPROVE_REPO;
+
+  const pr = getPullRequest(repo, prNumber, runner);
+  const prErrors = pr_pipeline.validatePrInfo(pr, { baseBranch: 'main' })
+    .filter((error) => !/not mergeable/i.test(error));
+  if (prErrors.length) {
+    throw new Error(`PR #${prNumber} cannot be finished: ${prErrors.join('; ')}`);
+  }
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
+    throw new Error(`self-improve workspace is missing: ${workspace}`);
+  }
+  try {
+    prepareReviewCheckout(workspace, pr.headRefName, pr.headRefOid, runner);
+  } catch (error: any) {
+    throw new Error(`review checkout failed for PR #${prNumber}: ${error?.message ?? error}`);
+  }
+
+  const result = await runPipeline({
+    repo,
+    pr,
+    jobId: job?.id ?? 0,
+    workspace,
+    reportPath,
+    runner,
+    runReview: deps.runReview ?? defaultReviewRunner,
+    deployDeps: deps.deploy ?? defaultDeployDeps(),
+    sleep: deps.sleep ?? defaultSleep,
+    autoMerge: deps.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE,
+    requiredChecks: deps.requiredChecks ?? config.SELF_IMPROVE_REQUIRED_CHECKS,
+    ciTimeoutSeconds: deps.ciTimeoutSeconds ?? config.SELF_IMPROVE_CI_TIMEOUT_SECONDS,
+  });
+  if (result.failed) throw new Error(result.error ?? 'finish-pr pipeline failed');
+  return { restartRequested: result.restartRequested || undefined };
 }

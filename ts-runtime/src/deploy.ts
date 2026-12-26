@@ -56,19 +56,19 @@ const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.ts
 export function defaultDeployPaths(): DeployPaths {
   return {
     repoDir: config.MISSKEY_REPO_DIR,
-    pluginDir: config.PLUGIN_DIR,
-    tsRuntimeDir: path.join(config.HOME, 'mugi/runtime-ts'),
-    runtimeDir: config.RUNTIME_DIR,
-    backupRoot: path.join(config.STATE_DIR, 'deploy-backups'),
+    pluginDir: config.DEPLOY_PLUGIN_DIR,
+    tsRuntimeDir: config.DEPLOY_TS_RUNTIME_DIR,
+    runtimeDir: config.DEPLOY_RUNTIME_DIR,
+    backupRoot: config.DEPLOY_BACKUP_DIR,
   };
 }
 
 function defaultPendingFile(): string {
-  return path.join(config.STATE_DIR, 'deploy_pending.json');
+  return config.DEPLOY_PENDING_PATH;
 }
 
 function defaultHealthUrl(): string {
-  return `http://${config.RECEIVER_HOST}:${config.RECEIVER_PORT}/health`;
+  return config.HEALTH_URL;
 }
 
 function stampNow(now: Date = new Date()): string {
@@ -510,6 +510,11 @@ export function spawnDeployVerify(runner: CommandRunner = runCommand): boolean {
 }
 
 export async function mainDeployVerify(opts: VerifyDeployOptions = {}): Promise<number> {
-  const result = await verifyPendingDeploy(opts);
+  const result = await verifyPendingDeploy({
+    // The design default is 60s; `deploy.ts` keeps 120s for direct callers
+    // that do not go through the CLI.
+    healthTimeoutSeconds: config.SELF_IMPROVE_HEALTH_TIMEOUT_SECONDS,
+    ...opts,
+  });
   return result.ok ? 0 : 1;
 }
