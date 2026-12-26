@@ -112,23 +112,33 @@ export function restoreDeployDirs(paths: DeployPaths, backupDir: string): void {
   ];
   for (const [src, dest] of targets) {
     if (!fs.existsSync(src)) continue;
-    fs.mkdirSync(dest, { recursive: true });
-    // Overwrite files that the backup contains; host-only files in dest are never removed.
-    copyTree(src, dest);
+    mirrorTree(src, dest);
   }
 }
 
-function copyTree(src: string, dest: string): void {
+// Make dest match src exactly: copy/overwrite everything in src and remove entries
+// in dest that are absent from src (deploy-added files and directories).
+// Host-only files survive because backupDeployDirs copies them into src.
+function mirrorTree(src: string, dest: string): void {
   fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
+  const srcEntries = new Map(fs.readdirSync(src, { withFileTypes: true }).map((entry) => [entry.name, entry]));
+  for (const entry of fs.readdirSync(dest, { withFileTypes: true })) {
+    if (!srcEntries.has(entry.name)) {
+      fs.rmSync(path.join(dest, entry.name), { recursive: true, force: true });
+    }
+  }
+  for (const [name, entry] of srcEntries) {
+    const srcPath = path.join(src, name);
+    const destPath = path.join(dest, name);
+    const destEntry = fs.existsSync(destPath) ? fs.lstatSync(destPath) : null;
     if (entry.isSymbolicLink()) {
       fs.rmSync(destPath, { recursive: true, force: true });
       fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
     } else if (entry.isDirectory()) {
-      copyTree(srcPath, destPath);
+      if (destEntry && !destEntry.isDirectory()) fs.rmSync(destPath, { recursive: true, force: true });
+      mirrorTree(srcPath, destPath);
     } else {
+      if (destEntry && destEntry.isDirectory()) fs.rmSync(destPath, { recursive: true, force: true });
       fs.copyFileSync(srcPath, destPath);
     }
   }

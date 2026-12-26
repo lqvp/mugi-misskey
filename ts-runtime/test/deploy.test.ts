@@ -116,7 +116,37 @@ test('backupDeployDirs copies the three deploy targets and restore round-trips w
   assert.equal(read(path.join(paths.runtimeDir, 'keep.txt')), 'old-keep');
   // Host-only files are never deleted by a restore.
   assert.equal(read(path.join(paths.runtimeDir, '.daily_limit_disabled')), 'disabled');
-  assert.equal(read(path.join(paths.runtimeDir, '.host_only')), 'host-only');
+  // The host-only file that appeared after the backup is removed because it is absent from the backup.
+  assert.equal(fs.existsSync(path.join(paths.runtimeDir, '.host_only')), false);
+});
+
+test('restoreDeployDirs mirrors the backup: removes deploy-added files and directories while keeping host-only files present in the backup', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'old-cli');
+  write(path.join(paths.runtimeDir, '.daily_limit_disabled'), 'disabled');
+  write(path.join(paths.pluginDir, 'index.js'), 'old-plugin');
+
+  const backupDir = backupDeployDirs(paths, '20261226-120000');
+
+  // Simulate a deploy: overwrite tracked files, add new files and directories.
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
+  write(path.join(paths.tsRuntimeDir, 'src/new.ts'), 'deploy-added');
+  write(path.join(paths.tsRuntimeDir, 'src/deep/nested/extra.ts'), 'deploy-added-nested');
+  write(path.join(paths.pluginDir, 'new-plugin.js'), 'deploy-added-plugin');
+  write(path.join(paths.runtimeDir, 'new-runtime.py'), 'deploy-added-runtime');
+
+  restoreDeployDirs(paths, backupDir);
+
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'old-cli');
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/new.ts')), false);
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/deep/nested/extra.ts')), false);
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/deep')), false);
+  assert.equal(fs.existsSync(path.join(paths.pluginDir, 'new-plugin.js')), false);
+  assert.equal(read(path.join(paths.pluginDir, 'index.js')), 'old-plugin');
+  assert.equal(fs.existsSync(path.join(paths.runtimeDir, 'new-runtime.py')), false);
+  // Host-only files are present in the backup and must survive the restore.
+  assert.equal(read(path.join(paths.runtimeDir, '.daily_limit_disabled')), 'disabled');
 });
 
 test('restoreDeployDirs throws when the backup directory is missing', () => {
