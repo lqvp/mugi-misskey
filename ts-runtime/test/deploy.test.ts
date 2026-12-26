@@ -48,6 +48,10 @@ function read(file: string): string {
   return fs.readFileSync(file, 'utf8');
 }
 
+function writeManifest(backupDir: string, manifest: Record<string, string[]>): void {
+  fs.writeFileSync(path.join(backupDir, 'sync-manifest.json'), JSON.stringify(manifest));
+}
+
 type Call = { cmd: string; args: string[]; opts?: { cwd?: string; input?: string } };
 
 function recordingRunner(
@@ -114,13 +118,12 @@ test('backupDeployDirs copies the three deploy targets and restore round-trips w
   assert.equal(read(path.join(paths.pluginDir, 'index.js')), 'old-plugin');
   assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'old-cli');
   assert.equal(read(path.join(paths.runtimeDir, 'keep.txt')), 'old-keep');
-  // Host-only files are never deleted by a restore.
+  // Host-only files survive; a host-only file absent from the backup and not in the manifest is left untouched.
   assert.equal(read(path.join(paths.runtimeDir, '.daily_limit_disabled')), 'disabled');
-  // The host-only file that appeared after the backup is removed because it is absent from the backup.
-  assert.equal(fs.existsSync(path.join(paths.runtimeDir, '.host_only')), false);
+  assert.equal(read(path.join(paths.runtimeDir, '.host_only')), 'host-only');
 });
 
-test('restoreDeployDirs mirrors the backup: removes deploy-added files and directories while keeping host-only files present in the backup', () => {
+test('restoreDeployDirs with a manifest removes deploy-added manifest files and preserves host-only files', () => {
   const root = tempDir('mugi-deploy-');
   const paths = makePaths(root);
   write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'old-cli');
@@ -128,13 +131,20 @@ test('restoreDeployDirs mirrors the backup: removes deploy-added files and direc
   write(path.join(paths.pluginDir, 'index.js'), 'old-plugin');
 
   const backupDir = backupDeployDirs(paths, '20261226-120000');
+  writeManifest(backupDir, {
+    'ts-runtime': ['src/cli.ts', 'src/new.ts', 'src/deep/nested/extra.ts'],
+    plugin: ['index.js', 'new-plugin.js'],
+    runtime: ['new-runtime.py'],
+  });
 
-  // Simulate a deploy: overwrite tracked files, add new files and directories.
+  // Simulate a deploy: overwrite tracked files, add manifest-listed new files/dirs,
+  // and a host-only file created after the backup (not in the manifest).
   write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
   write(path.join(paths.tsRuntimeDir, 'src/new.ts'), 'deploy-added');
   write(path.join(paths.tsRuntimeDir, 'src/deep/nested/extra.ts'), 'deploy-added-nested');
   write(path.join(paths.pluginDir, 'new-plugin.js'), 'deploy-added-plugin');
   write(path.join(paths.runtimeDir, 'new-runtime.py'), 'deploy-added-runtime');
+  write(path.join(paths.runtimeDir, '.host_only_after'), 'host-only-after');
 
   restoreDeployDirs(paths, backupDir);
 
@@ -145,8 +155,25 @@ test('restoreDeployDirs mirrors the backup: removes deploy-added files and direc
   assert.equal(fs.existsSync(path.join(paths.pluginDir, 'new-plugin.js')), false);
   assert.equal(read(path.join(paths.pluginDir, 'index.js')), 'old-plugin');
   assert.equal(fs.existsSync(path.join(paths.runtimeDir, 'new-runtime.py')), false);
-  // Host-only files are present in the backup and must survive the restore.
+  // Host-only files present in the backup and created after the backup both survive.
   assert.equal(read(path.join(paths.runtimeDir, '.daily_limit_disabled')), 'disabled');
+  assert.equal(read(path.join(paths.runtimeDir, '.host_only_after')), 'host-only-after');
+});
+
+test('restoreDeployDirs without a manifest overwrites from backup and deletes nothing', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'old-cli');
+  const backupDir = backupDeployDirs(paths, '20261226-120000');
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
+  write(path.join(paths.tsRuntimeDir, 'src/deploy_added.ts'), 'deploy-added');
+  write(path.join(paths.runtimeDir, '.host_only_after'), 'host-only-after');
+
+  restoreDeployDirs(paths, backupDir);
+
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'old-cli');
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/deploy_added.ts')), 'deploy-added');
+  assert.equal(read(path.join(paths.runtimeDir, '.host_only_after')), 'host-only-after');
 });
 
 test('restoreDeployDirs throws when the backup directory is missing', () => {
@@ -321,6 +348,11 @@ test('prepareDeploy updates main, backs up, syncs, prunes old backups and writes
   assert.equal(syncCalls.length, 3);
   for (const c of syncCalls) assert.equal(c.args.includes('--delete'), false);
 
+  const manifest = JSON.parse(read(path.join(result.backupDir, 'sync-manifest.json')));
+  assert.deepEqual(manifest['ts-runtime'], ['src/cli.ts']);
+  assert.deepEqual(manifest.plugin, ['index.js']);
+  assert.deepEqual(manifest.runtime, ['app.py']);
+
   const pending = readPending(pendingFile)!;
   assert.equal(pending.jobId, 7);
   assert.equal(pending.reportPath, reportPath);
@@ -336,6 +368,7 @@ test('prepareDeploy restores the backup and throws when sync fails', () => {
   const root = tempDir('mugi-deploy-');
   const paths = makePaths(root);
   write(path.join(paths.repoDir, 'ts-runtime/src/cli.ts'), 'old-cli');
+  write(path.join(paths.repoDir, 'ts-runtime/src/new-deploy.ts'), 'new-deploy');
   write(path.join(paths.repoDir, 'plugin/index.js'), 'old-plugin');
   write(path.join(paths.repoDir, 'runtime/app.py'), 'old-runtime');
   write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'before-cli');
@@ -349,6 +382,7 @@ test('prepareDeploy restores the backup and throws when sync fails', () => {
       if (rsyncCount === 1) {
         // First rsync simulates a successful copy of the changed file before the next one fails.
         write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
+        write(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts'), 'new-deploy');
         return ok();
       }
       return fail('disk full');
@@ -375,6 +409,7 @@ test('prepareDeploy restores the backup and throws when sync fails', () => {
   );
   // The first rsync's partial change was rolled back to the pre-deploy contents.
   assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'before-cli');
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts')), false);
   assert.equal(read(path.join(paths.pluginDir, 'index.js')), 'before-plugin');
   assert.equal(read(path.join(paths.runtimeDir, 'app.py')), 'before-runtime');
   assert.equal(readPending(pendingFile), null);

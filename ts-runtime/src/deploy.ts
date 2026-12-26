@@ -40,6 +40,11 @@ export type VerifyDeployResult = { ok: boolean; rolledBack: boolean; reason?: st
 
 export const DEFAULT_DEPLOY_SERVICES = ['mugi-receiver.service', 'mugi-worker.service'];
 
+export const SYNC_MANIFEST_FILE = 'sync-manifest.json';
+
+// Target name -> relative file paths copied from the repo source directory.
+export type SyncManifest = Record<string, string[]>;
+
 const DEFAULT_HEALTH_TIMEOUT_SECONDS = 120;
 const HEALTH_POLL_INTERVAL_MS = 1000;
 const SERVICE_POLL_INTERVAL_MS = 1000;
@@ -104,6 +109,7 @@ export function restoreDeployDirs(paths: DeployPaths, backupDir: string): void {
   if (!fs.existsSync(backupDir)) {
     throw new Error(`backup directory is missing: ${backupDir}`);
   }
+  const manifest = readSyncManifest(backupDir);
   const targets: Array<[string, string]> = [
     [path.join(backupDir, 'repo'), paths.repoDir],
     [path.join(backupDir, 'plugin'), paths.pluginDir],
@@ -112,31 +118,71 @@ export function restoreDeployDirs(paths: DeployPaths, backupDir: string): void {
   ];
   for (const [src, dest] of targets) {
     if (!fs.existsSync(src)) continue;
-    mirrorTree(src, dest);
+    const name = path.basename(src);
+    const listed = manifest ? manifest[name] ?? [] : [];
+    restoreTarget(src, dest, listed);
   }
 }
 
-// Make dest match src exactly: copy/overwrite everything in src and remove entries
-// in dest that are absent from src (deploy-added files and directories).
-// Host-only files survive because backupDeployDirs copies them into src.
-function mirrorTree(src: string, dest: string): void {
+function readSyncManifest(backupDir: string): SyncManifest | null {
+  const file = path.join(backupDir, SYNC_MANIFEST_FILE);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const manifest: SyncManifest = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+        manifest[key] = value as string[];
+      }
+    }
+    return manifest;
+  } catch {
+    return null;
+  }
+}
+
+// Restore a single target from its backup. Only files listed in the sync manifest
+// and absent from the backup are removed (deploy-added files). Everything else in
+// the target that is not in the manifest (host-only files) is left untouched.
+function restoreTarget(src: string, dest: string, listed: string[]): void {
   fs.mkdirSync(dest, { recursive: true });
-  const srcEntries = new Map(fs.readdirSync(src, { withFileTypes: true }).map((entry) => [entry.name, entry]));
-  for (const entry of fs.readdirSync(dest, { withFileTypes: true })) {
-    if (!srcEntries.has(entry.name)) {
-      fs.rmSync(path.join(dest, entry.name), { recursive: true, force: true });
+  for (const rel of listed) {
+    const destPath = path.join(dest, rel);
+    const backupPath = path.join(src, rel);
+    if (!fs.existsSync(backupPath) && fs.existsSync(destPath)) {
+      fs.rmSync(destPath, { recursive: true, force: true });
+      pruneEmptyParents(path.dirname(destPath), dest);
     }
   }
-  for (const [name, entry] of srcEntries) {
-    const srcPath = path.join(src, name);
-    const destPath = path.join(dest, name);
+  copyOverwrite(src, dest);
+}
+
+function pruneEmptyParents(dir: string, stopAt: string): void {
+  let current = dir;
+  while (current !== stopAt && current.startsWith(stopAt + path.sep)) {
+    try {
+      if (fs.readdirSync(current).length > 0) return;
+      fs.rmdirSync(current);
+    } catch {
+      return;
+    }
+    current = path.dirname(current);
+  }
+}
+
+function copyOverwrite(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
     const destEntry = fs.existsSync(destPath) ? fs.lstatSync(destPath) : null;
     if (entry.isSymbolicLink()) {
       fs.rmSync(destPath, { recursive: true, force: true });
       fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
     } else if (entry.isDirectory()) {
       if (destEntry && !destEntry.isDirectory()) fs.rmSync(destPath, { recursive: true, force: true });
-      mirrorTree(srcPath, destPath);
+      copyOverwrite(srcPath, destPath);
     } else {
       if (destEntry && destEntry.isDirectory()) fs.rmSync(destPath, { recursive: true, force: true });
       fs.copyFileSync(srcPath, destPath);
@@ -223,6 +269,7 @@ export function prepareDeploy(
 ): { backupDir: string; previousCommit: string } {
   const { previousCommit } = updateMainCheckout(paths.repoDir, opts.mergeCommit, runner);
   const backupDir = backupDeployDirs(paths, uniqueStamp(paths.backupRoot, stampNow()));
+  writeSyncManifest(backupDir, buildSyncManifest(paths));
   try {
     syncDeployDirs(paths, runner);
   } catch (error) {
@@ -246,6 +293,40 @@ export function prepareDeploy(
   };
   writePending(pending, extra.pendingFile);
   return { backupDir, previousCommit };
+}
+
+const SYNC_SOURCES: Array<{ name: string; source: (repoDir: string) => string }> = [
+  { name: 'ts-runtime', source: (repoDir) => path.join(repoDir, 'ts-runtime') },
+  { name: 'plugin', source: (repoDir) => path.join(repoDir, 'plugin') },
+  { name: 'runtime', source: (repoDir) => path.join(repoDir, 'runtime') },
+];
+
+export function buildSyncManifest(paths: DeployPaths): SyncManifest {
+  const manifest: SyncManifest = {};
+  for (const { name, source } of SYNC_SOURCES) {
+    const dir = source(paths.repoDir);
+    if (!fs.existsSync(dir)) continue;
+    manifest[name] = listRelativeFiles(dir);
+  }
+  return manifest;
+}
+
+function listRelativeFiles(root: string, prefix = ''): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listRelativeFiles(full, rel));
+    } else {
+      files.push(rel);
+    }
+  }
+  return files.sort();
+}
+
+function writeSyncManifest(backupDir: string, manifest: SyncManifest): void {
+  fs.writeFileSync(path.join(backupDir, SYNC_MANIFEST_FILE), JSON.stringify(manifest, null, 2));
 }
 
 function uniqueStamp(backupRoot: string, base: string): string {
