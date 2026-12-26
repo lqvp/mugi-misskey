@@ -116,12 +116,32 @@ function createIsolatedGithubDir(): string {
 
 /**
  * Return a copy of `env` that cannot reach GitHub through `gh`, `git`, or SSH.
- * `emptyDir` must be an absolute path to an empty directory used as
- * `GH_CONFIG_DIR`.
+ *
+ * `emptyDir` is used as `GH_CONFIG_DIR`, so it must be an absolute path to an
+ * existing **empty** directory: a missing path would let `gh` create its own
+ * config, and a directory that already holds `hosts.yml` would hand the agent
+ * a usable token. Anything else is rejected instead of silently weakening the
+ * isolation. `runAgent` passes a fresh `mkdtemp` directory by default.
  */
 export function applyIsolatedGithubEnv(env: Record<string, string>, emptyDir: string): Record<string, string> {
   if (!path.isAbsolute(emptyDir)) {
     throw new AgentError(`isolated GitHub config dir must be an absolute path: ${emptyDir}`);
+  }
+  let entries: string[];
+  try {
+    if (!fs.statSync(emptyDir).isDirectory()) {
+      throw new AgentError(`isolated GitHub config dir is not a directory: ${emptyDir}`);
+    }
+    entries = fs.readdirSync(emptyDir);
+  } catch (error: any) {
+    if (error instanceof AgentError) throw error;
+    if (error?.code === 'ENOENT') {
+      throw new AgentError(`isolated GitHub config dir does not exist: ${emptyDir}`);
+    }
+    throw new AgentError(`isolated GitHub config dir is not usable: ${emptyDir}: ${error?.message ?? error}`);
+  }
+  if (entries.length > 0) {
+    throw new AgentError(`isolated GitHub config dir is not empty: ${emptyDir}`);
   }
   const isolated: Record<string, string> = { ...env };
   for (const key of ISOLATED_GITHUB_REMOVED_KEYS) delete isolated[key];

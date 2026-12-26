@@ -1,10 +1,16 @@
 # Reviewer isolation overlay for the self-improve lane.
 #
 # `dsh_runner` passes this file with `--patch`, so it is applied after the
-# `mugi` profile layer. The review DSH runs with `--permission-mode read-only`
-# and must only read and search the worktree it reviews: no shell, no network,
-# no browser, no Misskey tools, no shared memory, no delegation, and no plugin
-# or job management. Only file read and search tools stay enabled.
+# `mugi` profile layer. The review DSH must only read and search the worktree it
+# reviews: no shell, no network, no browser, no Misskey tools, no shared memory,
+# no delegation, and no plugin or job management. Only file read and search
+# tools stay enabled.
+#
+# This file chooses which plugins mount. It does not restrict permissions:
+# `--permission-mode read-only` and `--approval-policy never` are enforced by `dsh_runner`, not by this file,
+# and the GitHub environment isolation is applied there as well. An overlay
+# applied without that runner still boots with the profile's default permission
+# mode.
 #
 # A patch that targets a row absent from the running profile is reported as a
 # Loader warning and skipped, so ids from both the headless and the web

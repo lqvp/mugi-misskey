@@ -379,6 +379,22 @@ test('buildInvokeArgs passes permissionMode read-only and a patch overlay', () =
   assert.equal(flagValue(args, '--patch'), '/tmp/review.yml');
   // The overlay must be applied after the profile layer and before the app args.
   assert.ok(args.indexOf('--patch') < args.indexOf('--json'));
+  // `dsh` treats `--patch` as a launcher flag: it must precede the app's own
+  // `--permission-mode`, or the overlay would never be applied.
+  assert.ok(args.indexOf('--patch') < args.indexOf('--permission-mode'));
+});
+
+test('buildInvokeArgs puts every patch overlay before the permission mode', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: 'session-1',
+    addDirs: [],
+    permissionMode: 'read-only',
+    patches: ['/tmp/a.yml', '/tmp/b.yml'],
+  });
+  const lastPatch = args.lastIndexOf('--patch');
+  assert.ok(lastPatch !== -1);
+  assert.ok(lastPatch < args.indexOf('--permission-mode'));
+  assert.ok(args.indexOf('--permission-mode') < args.indexOf('--session-id'));
 });
 
 test('buildInvokeArgs repeats --patch for every overlay and keeps the default mode otherwise', () => {
@@ -396,6 +412,7 @@ test('buildInvokeArgs repeats --patch for every overlay and keeps the default mo
 });
 
 test('applyIsolatedGithubEnv removes GitHub and SSH credentials and pins gh and git', () => {
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-ok-'));
   const input: Record<string, string> = {
     GH_TOKEN: 'gh-token',
     GITHUB_TOKEN: 'github-token',
@@ -405,12 +422,12 @@ test('applyIsolatedGithubEnv removes GitHub and SSH credentials and pins gh and 
     GIT_TERMINAL_PROMPT: '1',
     PATH: '/usr/bin',
   };
-  const output = dsh_runner.applyIsolatedGithubEnv(input, '/tmp/empty-gh');
+  const output = dsh_runner.applyIsolatedGithubEnv(input, emptyDir);
 
   for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']) {
     assert.equal(key in output, false, `${key} must be removed`);
   }
-  assert.equal(output.GH_CONFIG_DIR, '/tmp/empty-gh');
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
   assert.equal(output.GIT_SSH_COMMAND, 'false');
   assert.equal(output.GIT_TERMINAL_PROMPT, '0');
   assert.equal(output.PATH, '/usr/bin');
@@ -421,8 +438,9 @@ test('applyIsolatedGithubEnv removes GitHub and SSH credentials and pins gh and 
 });
 
 test('applyIsolatedGithubEnv sets the isolation keys even when they were absent', () => {
-  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, '/tmp/empty-gh');
-  assert.equal(output.GH_CONFIG_DIR, '/tmp/empty-gh');
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-absent-'));
+  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, emptyDir);
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
   assert.equal(output.GIT_SSH_COMMAND, 'false');
   assert.equal(output.GIT_TERMINAL_PROMPT, '0');
   assert.equal('GH_TOKEN' in output, false);
@@ -430,9 +448,33 @@ test('applyIsolatedGithubEnv sets the isolation keys even when they were absent'
   assert.equal('SSH_AUTH_SOCK' in output, false);
 });
 
-test('applyIsolatedGithubEnv rejects a relative or empty gh config directory', () => {
+test('applyIsolatedGithubEnv accepts an existing empty directory', () => {
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-accepted-'));
+  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, emptyDir);
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
+});
+
+test('applyIsolatedGithubEnv rejects a relative or empty gh config directory path', () => {
   assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, ''), /absolute/);
   assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, 'relative/dir'), /absolute/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config directory that does not exist', () => {
+  const missing = path.join(root, 'gh-empty-missing');
+  assert.equal(fs.existsSync(missing), false);
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, missing), /does not exist/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config path that is not a directory', () => {
+  const file = path.join(root, 'gh-empty-file');
+  fs.writeFileSync(file, '');
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, file), /not a directory/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config directory that is not empty', () => {
+  const used = fs.mkdtempSync(path.join(root, 'gh-empty-used-'));
+  fs.writeFileSync(path.join(used, 'hosts.yml'), 'github.com:\n    oauth_token: leaked\n');
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, used), /not empty/);
 });
 
 test('review patch overlays disable the given rows with disabled: true', () => {
@@ -483,4 +525,10 @@ test('review patch overlay keeps fs tools and sets a reviewer persona prefix', (
   // Reading and searching the worktree must stay available for the review.
   assert.equal(/^- id: tool-fs$/m.test(text), false);
   assert.equal(/^- id: tool-fs-search$/m.test(text), false);
+});
+
+test('review patch overlay does not claim to enforce the permission mode', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /dsh_runner/);
+  assert.match(text, /enforced by `dsh_runner`, not by this file/);
 });
