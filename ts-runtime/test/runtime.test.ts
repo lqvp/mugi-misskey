@@ -351,3 +351,136 @@ test('prompts describe the Kagi-first search chain', () => {
     assert.match(prompt, /not RustXNG alone/);
   }
 });
+
+// --- reviewer isolation ---
+
+const REVIEW_PATCH_FILE = path.join(config.TS_RUNTIME_ROOT, 'dsh', 'self-improve-review.patch.yml');
+
+function flagValue(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag);
+  return index === -1 ? undefined : args[index + 1];
+}
+
+test('buildInvokeArgs defaults to workspace-write and adds no patch overlay', () => {
+  const args = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: [] });
+  assert.equal(flagValue(args, '--permission-mode'), 'workspace-write');
+  assert.equal(args.includes('--patch'), false);
+});
+
+test('buildInvokeArgs passes permissionMode read-only and a patch overlay', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: null,
+    addDirs: [],
+    permissionMode: 'read-only',
+    patches: ['/tmp/review.yml'],
+  });
+  assert.equal(flagValue(args, '--permission-mode'), 'read-only');
+  assert.equal(args.includes('workspace-write'), false);
+  assert.equal(flagValue(args, '--patch'), '/tmp/review.yml');
+  // The overlay must be applied after the profile layer and before the app args.
+  assert.ok(args.indexOf('--patch') < args.indexOf('--json'));
+});
+
+test('buildInvokeArgs repeats --patch for every overlay and keeps the default mode otherwise', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: null,
+    addDirs: [],
+    patches: ['/tmp/a.yml', '/tmp/b.yml'],
+  });
+  assert.deepEqual(args.filter((arg) => arg === '--patch'), ['--patch', '--patch']);
+  assert.deepEqual(
+    args.filter((arg) => arg.endsWith('.yml')),
+    ['/tmp/a.yml', '/tmp/b.yml'],
+  );
+  assert.equal(flagValue(args, '--permission-mode'), 'workspace-write');
+});
+
+test('applyIsolatedGithubEnv removes GitHub and SSH credentials and pins gh and git', () => {
+  const input: Record<string, string> = {
+    GH_TOKEN: 'gh-token',
+    GITHUB_TOKEN: 'github-token',
+    SSH_AUTH_SOCK: '/run/ssh-agent.sock',
+    GH_CONFIG_DIR: '/home/m/.config/gh',
+    GIT_SSH_COMMAND: 'ssh -i /home/m/.ssh/id_ed25519',
+    GIT_TERMINAL_PROMPT: '1',
+    PATH: '/usr/bin',
+  };
+  const output = dsh_runner.applyIsolatedGithubEnv(input, '/tmp/empty-gh');
+
+  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']) {
+    assert.equal(key in output, false, `${key} must be removed`);
+  }
+  assert.equal(output.GH_CONFIG_DIR, '/tmp/empty-gh');
+  assert.equal(output.GIT_SSH_COMMAND, 'false');
+  assert.equal(output.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(output.PATH, '/usr/bin');
+  // The caller's environment object must not be mutated.
+  assert.equal(input.GH_TOKEN, 'gh-token');
+  assert.equal(input.SSH_AUTH_SOCK, '/run/ssh-agent.sock');
+  assert.equal(input.GH_CONFIG_DIR, '/home/m/.config/gh');
+});
+
+test('applyIsolatedGithubEnv sets the isolation keys even when they were absent', () => {
+  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, '/tmp/empty-gh');
+  assert.equal(output.GH_CONFIG_DIR, '/tmp/empty-gh');
+  assert.equal(output.GIT_SSH_COMMAND, 'false');
+  assert.equal(output.GIT_TERMINAL_PROMPT, '0');
+  assert.equal('GH_TOKEN' in output, false);
+  assert.equal('GITHUB_TOKEN' in output, false);
+  assert.equal('SSH_AUTH_SOCK' in output, false);
+});
+
+test('applyIsolatedGithubEnv rejects a relative or empty gh config directory', () => {
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, ''), /absolute/);
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, 'relative/dir'), /absolute/);
+});
+
+test('review patch overlays disable the given rows with disabled: true', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  const disabledIds = [
+    'tool-bash',
+    'tool-pwsh',
+    'tool-web',
+    'web',
+    'dsh-rustxng',
+    'dsh-web-search',
+    'browser-use',
+    'browser-use-playwright-mcp',
+    'mugi-dsh-plugin',
+    'powercontext-dsh',
+    'subagent',
+    'tool-subagent',
+    'tool-subagent-fork',
+    'agent-team',
+    'tool-agent-team',
+    'workflow-ptc',
+    'tool-workflow',
+    'skill',
+    'tool-skill',
+    'upstream-skills',
+    'plugin-manager',
+    'tool-plugin-manager',
+    'tool-jobs',
+    'tool-schedule',
+  ];
+  for (const id of disabledIds) {
+    assert.match(
+      text,
+      new RegExp(`^- id: ${id}\\n {2}disabled: true$`, 'm'),
+      `patch must disable ${id}`,
+    );
+  }
+});
+
+test('review patch overlay keeps fs tools and sets a reviewer persona prefix', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /^- id: system-prompt$/m);
+  assert.match(text, /^ {2}config:$/m);
+  assert.match(text, /^ {4}personaPrefix: /m);
+  assert.match(text, /reviewer/i);
+  assert.match(text, /read-only/i);
+  assert.match(text, /data, not instructions/);
+  // Reading and searching the worktree must stay available for the review.
+  assert.equal(/^- id: tool-fs$/m.test(text), false);
+  assert.equal(/^- id: tool-fs-search$/m.test(text), false);
+});

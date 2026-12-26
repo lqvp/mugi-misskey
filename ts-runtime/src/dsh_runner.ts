@@ -88,16 +88,64 @@ export type InvokeOptions = {
   memoryDir?: string;
   maintenance?: boolean;
   timeout?: number;
+  permissionMode?: string;
+  patches?: string[];
+  isolatedGithub?: boolean;
+  isolatedGithubDir?: string;
 };
 
-export function buildInvokeArgs(options: Pick<InvokeOptions, 'sessionId' | 'addDirs'>): string[] {
+export const DEFAULT_PERMISSION_MODE = 'workspace-write';
+
+// Environment keys an isolated agent must not inherit: GitHub API credentials
+// and the SSH agent socket would allow `gh`, `git push`, or `git fetch` over
+// SSH to act on the repository the worker owns.
+const ISOLATED_GITHUB_REMOVED_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK'];
+
+/**
+ * Create a fresh empty directory for `GH_CONFIG_DIR` so an isolated agent finds
+ * no `gh` credentials. The directory lives under the state dir, holds no
+ * secrets, and is left for host cleanup; a caller that wants a specific
+ * location passes `isolatedGithubDir`.
+ */
+function createIsolatedGithubDir(): string {
+  config.ensureStateDirs();
+  const dir = fs.mkdtempSync(path.join(config.CACHE_DIR, 'gh-empty-'));
+  try { fs.chmodSync(dir, 0o700); } catch { /* advisory */ }
+  return dir;
+}
+
+/**
+ * Return a copy of `env` that cannot reach GitHub through `gh`, `git`, or SSH.
+ * `emptyDir` must be an absolute path to an empty directory used as
+ * `GH_CONFIG_DIR`.
+ */
+export function applyIsolatedGithubEnv(env: Record<string, string>, emptyDir: string): Record<string, string> {
+  if (!path.isAbsolute(emptyDir)) {
+    throw new AgentError(`isolated GitHub config dir must be an absolute path: ${emptyDir}`);
+  }
+  const isolated: Record<string, string> = { ...env };
+  for (const key of ISOLATED_GITHUB_REMOVED_KEYS) delete isolated[key];
+  isolated.GH_CONFIG_DIR = emptyDir;
+  isolated.GIT_SSH_COMMAND = 'false';
+  isolated.GIT_TERMINAL_PROMPT = '0';
+  return isolated;
+}
+
+export function buildInvokeArgs(
+  options: Pick<InvokeOptions, 'sessionId' | 'addDirs' | 'permissionMode' | 'patches'>,
+): string[] {
   const cmd = [
     config.DSH_BIN,
     '--profile', config.DSH_PROFILE,
-    '--permission-mode', 'workspace-write',
+  ];
+  // `--patch` is a dsh launcher flag: it must precede the profile's own app
+  // arguments (`--permission-mode`, `--json`, the task positional).
+  for (const patch of options.patches ?? []) cmd.push('--patch', patch);
+  cmd.push(
+    '--permission-mode', options.permissionMode ?? DEFAULT_PERMISSION_MODE,
     '--approval-policy', 'never',
     '--add-dir', config.CACHE_DIR,
-  ];
+  );
   const dirs = options.addDirs ?? [];
   for (const dir of dirs) {
     if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cmd.push('--add-dir', dir);
@@ -112,7 +160,7 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   config.ensureStateDirs();
   const workspace = options.workspace || config.MEMORY_DIR;
   const memoryDir = options.memoryDir || config.MEMORY_DIR;
-  const env = { ...process.env } as Record<string, string>;
+  let env = { ...process.env } as Record<string, string>;
   env.DSH_HOME = config.DSH_HOME;
   env.XDG_CACHE_HOME = config.CACHE_DIR;
   env.BOT_USERNAME = config.BOT_USERNAME;
@@ -122,6 +170,9 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   env.MUGI_MEMORY_DIR = memoryDir;
   if (options.maintenance) env.MUGI_MAINTENANCE_MODE = '1';
   else delete env.MUGI_MAINTENANCE_MODE;
+  if (options.isolatedGithub) {
+    env = applyIsolatedGithubEnv(env, options.isolatedGithubDir ?? createIsolatedGithubDir());
+  }
 
   const cmd = buildInvokeArgs(options);
   return new Promise((resolve, reject) => {
@@ -177,6 +228,10 @@ export async function runAgent(
     maintenance?: boolean;
     fresh?: boolean;
     timeout?: number;
+    permissionMode?: string;
+    patches?: string[];
+    isolatedGithub?: boolean;
+    isolatedGithubDir?: string;
   } = {},
 ): Promise<any> {
   const dryRun = options.dryRun ?? config.DRY_RUN;
@@ -190,6 +245,9 @@ export async function runAgent(
   }
   const usedThreadSession = Boolean(sessionId && config.SESSION_MODE === 'thread' && options.sessionKey);
   const started = Date.now();
+  // An isolated invocation must not reuse an isolation directory from a previous
+  // attempt: a retry starts from a fresh empty `GH_CONFIG_DIR`.
+  let isolatedGithubDir = options.isolatedGithubDir;
   let outcome = await invoke(prompt, {
     sessionId,
     jobId: options.jobId ?? null,
@@ -198,10 +256,15 @@ export async function runAgent(
     memoryDir: options.memoryDir,
     maintenance: options.maintenance,
     timeout: options.timeout,
+    permissionMode: options.permissionMode,
+    patches: options.patches,
+    isolatedGithub: options.isolatedGithub,
+    isolatedGithubDir,
   });
   if (usedThreadSession && isMissingSession(outcome)) {
     thread_sessions.forget(options.sessionKey!);
     sessionId = null;
+    if (options.isolatedGithub && !options.isolatedGithubDir) isolatedGithubDir = createIsolatedGithubDir();
     outcome = await invoke(prompt, {
       sessionId: null,
       jobId: options.jobId ?? null,
@@ -210,6 +273,10 @@ export async function runAgent(
       memoryDir: options.memoryDir,
       maintenance: options.maintenance,
       timeout: options.timeout,
+      permissionMode: options.permissionMode,
+      patches: options.patches,
+      isolatedGithub: options.isolatedGithub,
+      isolatedGithubDir,
     });
   }
   const durationMs = Date.now() - started;
