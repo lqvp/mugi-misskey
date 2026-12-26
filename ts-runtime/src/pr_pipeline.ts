@@ -35,6 +35,7 @@ export type ReviewPromptInput = {
 };
 
 export class StalePrError extends Error {}
+export class MergeNotCompletedError extends Error {}
 export class ChecksFailedError extends Error {}
 export class ChecksTimeoutError extends Error {}
 
@@ -79,6 +80,9 @@ export function validateChangedFiles(
   opts: { protectedPatterns: string[]; secretPatterns: string[]; maxFiles: number; maxLines: number },
 ): string[] {
   const errors: string[] = [];
+  if (files.length === 0) {
+    errors.push('no files changed');
+  }
   if (files.length > opts.maxFiles) {
     errors.push(`too many files changed: ${files.length} > ${opts.maxFiles}`);
   }
@@ -104,11 +108,27 @@ export function isAllowedSelfImproveBranch(branch: string): boolean {
 export function validatePrInfo(pr: PrInfo, opts: { baseBranch?: string } = {}): string[] {
   const errors: string[] = [];
   const baseBranch = opts.baseBranch ?? 'main';
+  if (pr.state !== 'OPEN') {
+    errors.push(`PR is not open: state is ${pr.state}`);
+  }
   if (pr.baseRefName !== baseBranch) {
     errors.push(`wrong base branch: ${pr.baseRefName} (expected ${baseBranch})`);
   }
+  if (!pr.baseRefOid) {
+    errors.push('base commit is missing');
+  }
+  if (!isAllowedSelfImproveBranch(pr.headRefName)) {
+    errors.push(`head branch is not allowed: ${pr.headRefName}`);
+  }
   if (pr.isDraft) errors.push('PR is a draft');
-  if (pr.mergeable === 'CONFLICTING') errors.push('PR has conflicts');
+  if (pr.mergeable === 'CONFLICTING') {
+    errors.push('PR has conflicts');
+  } else if (pr.mergeable !== 'MERGEABLE') {
+    errors.push(`PR is not mergeable: ${pr.mergeable}`);
+  }
+  if (pr.mergeStateStatus === 'DIRTY') {
+    errors.push('PR merge state is DIRTY');
+  }
   return errors;
 }
 
@@ -137,15 +157,15 @@ export function evaluateChecks(
   const missing: string[] = [];
   const pending: string[] = [];
   for (const name of required) {
-    const check = checks.find((c) => c.name === name);
-    if (!check) {
+    const matched = checks.filter((c) => checkMatchesRequired(c.name, name));
+    if (matched.length === 0) {
       missing.push(name);
-    } else if (check.bucket === 'pass' || check.state === 'SUCCESS') {
       continue;
-    } else if (check.bucket === 'pending' || check.state === 'PENDING' || check.state === 'IN_PROGRESS' || check.state === 'QUEUED') {
-      pending.push(name);
-    } else {
+    }
+    if (matched.some((c) => checkFailed(c))) {
       failed.push(name);
+    } else if (matched.some((c) => checkPending(c))) {
+      pending.push(name);
     }
   }
   if (failed.length) return { status: 'fail', missing, failed };
@@ -153,16 +173,73 @@ export function evaluateChecks(
   return { status: 'pass', missing, failed };
 }
 
-function extractJsonObject(text: string): string | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) return null;
-  return text.slice(start, end + 1);
+function checkMatchesRequired(checkName: string, required: string): boolean {
+  if (checkName === required) return true;
+  if (!checkName.startsWith(required)) return false;
+  const next = checkName[required.length];
+  return next === ' ' || next === '/' || next === '(' || next === ':';
 }
 
-export function parseReviewVerdict(text: string): ReviewVerdict | null {
-  const candidate = extractJsonObject(text);
-  if (candidate === null) return null;
+function checkFailed(check: PrCheck): boolean {
+  if (check.bucket === 'pass' || check.state === 'SUCCESS') return false;
+  if (checkPending(check)) return false;
+  return true;
+}
+
+function checkPending(check: PrCheck): boolean {
+  return check.bucket === 'pending'
+    || check.state === 'PENDING'
+    || check.state === 'IN_PROGRESS'
+    || check.state === 'QUEUED';
+}
+
+function findJsonObjects(text: string): string[] {
+  const objects: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '{') {
+      i += 1;
+      continue;
+    }
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < text.length; j += 1) {
+      const ch = text[j];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end === -1) {
+      i += 1;
+      continue;
+    }
+    objects.push(text.slice(i, end + 1));
+    i = end + 1;
+  }
+  return objects;
+}
+
+function parseVerdictObject(candidate: string): ReviewVerdict | null {
   try {
     const data = JSON.parse(candidate);
     if (!data || typeof data !== 'object') return null;
@@ -171,6 +248,21 @@ export function parseReviewVerdict(text: string): ReviewVerdict | null {
   } catch {
     return null;
   }
+}
+
+function extractVerdictCandidates(text: string): string[] {
+  const fenced = [...text.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/gi)].map((m) => m[1]);
+  return [...fenced, ...findJsonObjects(text)];
+}
+
+export function parseReviewVerdict(text: string): ReviewVerdict | null {
+  const candidates = extractVerdictCandidates(text);
+  let verdict: ReviewVerdict | null = null;
+  for (const candidate of candidates) {
+    const parsed = parseVerdictObject(candidate);
+    if (parsed) verdict = parsed;
+  }
+  return verdict;
 }
 
 export function hasBlockingFindings(verdict: ReviewVerdict): boolean {
@@ -281,10 +373,17 @@ export function mergePullRequest(
   }
   const result = runGh(runner, ['pr', 'merge', String(number), '--repo', repo, '--merge']);
   requireOk(result, 'gh pr merge');
-  return getPullRequest(repo, number, runner);
+  const after = getPullRequest(repo, number, runner);
+  if (after.headRefOid !== expected.head) {
+    throw new StalePrError('PR head changed during merge');
+  }
+  if (after.state !== 'MERGED' || after.mergeCommit === null) {
+    throw new MergeNotCompletedError(`PR did not merge: state is ${after.state}`);
+  }
+  return after;
 }
 
 export function commentOnPullRequest(repo: string, number: number, body: string, runner: CommandRunner = runCommand): void {
-  const result = runGh(runner, ['pr', 'comment', String(number), '--repo', repo, '--body', body]);
+  const result = runner('gh', ['pr', 'comment', String(number), '--repo', repo, '--body-file', '-'], { input: body });
   requireOk(result, 'gh pr comment');
 }

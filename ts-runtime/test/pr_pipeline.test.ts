@@ -13,6 +13,7 @@ import {
   buildReviewPrompt,
   waitForChecks,
   StalePrError,
+  MergeNotCompletedError,
   ChecksFailedError,
   ChecksTimeoutError,
   getPullRequest,
@@ -460,10 +461,197 @@ test('mergePullRequest throws StalePrError when head or base changed', () => {
 });
 
 test('commentOnPullRequest posts the body with gh pr comment', () => {
-  const { runner, calls } = fakeRunner(() => ({ status: 0, stdout: '', stderr: '' }));
+  const calls: Array<{ cmd: string; args: string[]; opts?: any }> = [];
+  const runner = (cmd: string, args: string[], opts?: any) => {
+    calls.push({ cmd, args, opts });
+    return { status: 0, stdout: '', stderr: '' };
+  };
   commentOnPullRequest('lqvp/mugi-misskey', 63, 'hello', runner);
   assert.equal(calls[0].cmd, 'gh');
   assert.deepEqual(calls[0].args.slice(0, 4), ['pr', 'comment', '63', '--repo']);
-  assert.ok(calls[0].args.includes('--body'));
-  assert.ok(calls[0].args.includes('hello'));
+  assert.ok(calls[0].args.includes('--body-file'));
+  assert.equal(calls[0].args[calls[0].args.indexOf('--body-file') + 1], '-');
+  assert.equal(calls[0].opts?.input, 'hello');
+});
+
+// --- Fix round 1 tests ---
+
+test('parseReviewVerdict handles trailing prose containing braces after JSON', () => {
+  const text = JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [] }) + '\nDone {bye}';
+  const verdict = parseReviewVerdict(text);
+  assert.equal(verdict?.verdict, 'approve');
+});
+
+test('parseReviewVerdict handles leading prose containing braces before JSON', () => {
+  const text = 'Note: see {foo} for context.\n' + JSON.stringify({ verdict: 'reject', summary: 'bad', findings: [] });
+  const verdict = parseReviewVerdict(text);
+  assert.equal(verdict?.verdict, 'reject');
+});
+
+test('parseReviewVerdict prefers a fenced json block over surrounding prose braces', () => {
+  const text = 'Note: see {foo}\n```json\n{"verdict":"approve","summary":"ok","findings":[]}\n```\nDone {bye}';
+  const verdict = parseReviewVerdict(text);
+  assert.equal(verdict?.verdict, 'approve');
+});
+
+test('parseReviewVerdict uses last JSON object when two verdicts are present', () => {
+  const first = JSON.stringify({ verdict: 'reject', summary: 'first', findings: [] });
+  const second = JSON.stringify({ verdict: 'approve', summary: 'second', findings: [] });
+  const verdict = parseReviewVerdict(`${first}\n${second}`);
+  assert.equal(verdict?.verdict, 'approve');
+  assert.equal(verdict?.summary, 'second');
+});
+
+test('parseReviewVerdict ignores braces inside JSON strings', () => {
+  const text = JSON.stringify({ verdict: 'approve', summary: 'has } brace { here', findings: [] });
+  const verdict = parseReviewVerdict(text);
+  assert.equal(verdict?.verdict, 'approve');
+});
+
+test('mergePullRequest throws MergeNotCompletedError when merge exits 0 but state stays OPEN', () => {
+  const openJson = JSON.stringify({
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve-20261227-12',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    baseRefOid: 'def456',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  });
+  const { runner } = fakeRunner(() => ({ status: 0, stdout: openJson, stderr: '' }));
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    MergeNotCompletedError,
+  );
+});
+
+test('mergePullRequest throws when post-view head changed', () => {
+  let viewCount = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      viewCount += 1;
+      const json = JSON.stringify({
+        number: 63,
+        url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+        title: 'feat(runtime): demo',
+        body: 'body',
+        headRefName: 'chore/self-improve-20261227-12',
+        headRefOid: viewCount === 1 ? 'abc123' : 'changed',
+        baseRefName: 'main',
+        baseRefOid: 'def456',
+        state: viewCount === 1 ? 'OPEN' : 'MERGED',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        isDraft: false,
+        files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+        mergeCommit: viewCount === 1 ? null : { oid: 'merge789' },
+      });
+      return { status: 0, stdout: json, stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    StalePrError,
+  );
+});
+
+test('mergePullRequest returns MERGED on success', () => {
+  let viewCount = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      viewCount += 1;
+      const json = JSON.stringify({
+        number: 63,
+        url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+        title: 'feat(runtime): demo',
+        body: 'body',
+        headRefName: 'chore/self-improve-20261227-12',
+        headRefOid: 'abc123',
+        baseRefName: 'main',
+        baseRefOid: 'def456',
+        state: viewCount === 1 ? 'OPEN' : 'MERGED',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        isDraft: false,
+        files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+        mergeCommit: viewCount === 1 ? null : { oid: 'merge789' },
+      });
+      return { status: 0, stdout: json, stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  const merged = mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner);
+  assert.equal(merged.state, 'MERGED');
+  assert.equal(merged.mergeCommit?.oid, 'merge789');
+});
+
+test('validatePrInfo rejects non-OPEN state', () => {
+  const errors = validatePrInfo(makePr({ state: 'CLOSED' }), { baseBranch: 'main' });
+  assert.ok(errors.some((e) => /state/.test(e)));
+});
+
+test('validatePrInfo rejects a head branch that is not a self-improve branch', () => {
+  const errors = validatePrInfo(makePr({ headRefName: 'feat/x' }), { baseBranch: 'main' });
+  assert.ok(errors.some((e) => /head branch/.test(e)));
+});
+
+test('validatePrInfo rejects non-MERGEABLE mergeable state including UNKNOWN', () => {
+  assert.ok(validatePrInfo(makePr({ mergeable: 'UNKNOWN' }), { baseBranch: 'main' }).some((e) => /mergeable/.test(e)));
+  assert.ok(validatePrInfo(makePr({ mergeable: 'CONFLICTING' }), { baseBranch: 'main' }).some((e) => /conflict/.test(e)));
+});
+
+test('validatePrInfo rejects DIRTY mergeStateStatus', () => {
+  const errors = validatePrInfo(makePr({ mergeStateStatus: 'DIRTY' }), { baseBranch: 'main' });
+  assert.ok(errors.some((e) => /DIRTY|dirty/.test(e)));
+});
+
+test('validatePrInfo rejects empty baseRefOid', () => {
+  const errors = validatePrInfo(makePr({ baseRefOid: '' }), { baseBranch: 'main' });
+  assert.ok(errors.some((e) => /base/.test(e)));
+});
+
+test('validateChangedFiles flags an empty change set', () => {
+  const errors = validateChangedFiles([], { protectedPatterns: [], secretPatterns: [], maxFiles: 20, maxLines: 600 });
+  assert.ok(errors.some((e) => /no files changed/.test(e)));
+});
+
+test('evaluateChecks matches suffixed check names', () => {
+  const result = evaluateChecks([
+    makeCheck({ name: 'test (ubuntu)', state: 'SUCCESS', bucket: 'pass' }),
+    makeCheck({ name: 'runtime-ts / unit', state: 'SUCCESS', bucket: 'pass' }),
+  ], ['test', 'runtime-ts']);
+  assert.equal(result.status, 'pass');
+});
+
+test('evaluateChecks does not loosely match a prefix like testing', () => {
+  const result = evaluateChecks([
+    makeCheck({ name: 'testing', state: 'SUCCESS', bucket: 'pass' }),
+  ], ['test']);
+  assert.equal(result.status, 'pending');
+  assert.deepEqual(result.missing, ['test']);
+});
+
+test('evaluateChecks requires all checks matching a required name to pass', () => {
+  const result = evaluateChecks([
+    makeCheck({ name: 'test (ubuntu)', state: 'SUCCESS', bucket: 'pass' }),
+    makeCheck({ name: 'test (windows)', state: 'FAILURE', bucket: 'fail' }),
+  ], ['test']);
+  assert.equal(result.status, 'fail');
+  assert.deepEqual(result.failed, ['test']);
+});
+
+test('evaluateChecks returns pending when any matching check is pending', () => {
+  const result = evaluateChecks([
+    makeCheck({ name: 'test (ubuntu)', state: 'SUCCESS', bucket: 'pass' }),
+    makeCheck({ name: 'test (windows)', state: 'PENDING', bucket: 'pending' }),
+  ], ['test']);
+  assert.equal(result.status, 'pending');
 });
