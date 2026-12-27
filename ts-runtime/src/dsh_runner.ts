@@ -88,16 +88,120 @@ export type InvokeOptions = {
   memoryDir?: string;
   maintenance?: boolean;
   timeout?: number;
+  permissionMode?: string;
+  patches?: string[];
+  isolatedGithub?: boolean;
+  isolatedGithubDir?: string;
 };
 
-export function buildInvokeArgs(options: Pick<InvokeOptions, 'sessionId' | 'addDirs'>): string[] {
+export const DEFAULT_PERMISSION_MODE = 'workspace-write';
+
+// Environment keys an isolated agent must not inherit: GitHub API credentials
+// and the SSH agent socket would allow `gh`, `git push`, or `git fetch` over
+// SSH to act on the repository the worker owns.
+const ISOLATED_GITHUB_REMOVED_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK'];
+
+/**
+ * Create a fresh empty directory for `GH_CONFIG_DIR` so an isolated agent finds
+ * no `gh` credentials. The directory lives under the state dir, holds no
+ * secrets, and is removed by `invoke` after the child exits; a caller that
+ * wants a specific location passes `isolatedGithubDir`.
+ */
+function createIsolatedGithubDir(): string {
+  config.ensureStateDirs();
+  const dir = fs.mkdtempSync(path.join(config.CACHE_DIR, 'gh-empty-'));
+  try { fs.chmodSync(dir, 0o700); } catch { /* advisory */ }
+  return dir;
+}
+
+function cleanupIsolatedGithubDir(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Advisory: a leftover empty directory holds no secrets.
+  }
+}
+
+// Keys removed from the environment of a reviewer (read-only) agent. The
+// reviewer receives the full PR diff in its prompt and must not be able to
+// reach Misskey or any mugi secret through env vars; model API keys stay so
+// the DSH can talk to its LLM provider.
+const REVIEWER_REMOVED_KEYS = [
+  'MISSKEY_TOKEN',
+  'MISSKEY_MUGI_TOKEN',
+  'MISSKEY_WEBHOOK_SECRET',
+  'MUGI_WEBHOOK_SECRET',
+  'MUGI_DSH_WEB_TOKEN',
+  'MUGI_FIXED_REPLY_SECRET',
+  'MUGI_FIXED_REPLY_SECRET',
+];
+
+/**
+ * Return a copy of `env` with MISSKEY/MUGI secret variables removed. Model
+ * provider API keys (FIREWORKS_API_KEY, ANTHROPIC_API_KEY, ...) are kept.
+ */
+export function applyReviewerEnv(env: Record<string, string>): Record<string, string> {
+  const scrubbed: Record<string, string> = { ...env };
+  for (const key of REVIEWER_REMOVED_KEYS) delete scrubbed[key];
+  for (const key of Object.keys(scrubbed)) {
+    if (/^MUGI_.*(TOKEN|SECRET|PASSWORD)/i.test(key)) delete scrubbed[key];
+    if (/^MISSKEY_.*(TOKEN|SECRET|PASSWORD)/i.test(key)) delete scrubbed[key];
+  }
+  return scrubbed;
+}
+
+/**
+ * Return a copy of `env` that cannot reach GitHub through `gh`, `git`, or SSH.
+ *
+ * `emptyDir` is used as `GH_CONFIG_DIR`, so it must be an absolute path to an
+ * existing **empty** directory: a missing path would let `gh` create its own
+ * config, and a directory that already holds `hosts.yml` would hand the agent
+ * a usable token. Anything else is rejected instead of silently weakening the
+ * isolation. `runAgent` passes a fresh `mkdtemp` directory by default.
+ */
+export function applyIsolatedGithubEnv(env: Record<string, string>, emptyDir: string): Record<string, string> {
+  if (!path.isAbsolute(emptyDir)) {
+    throw new AgentError(`isolated GitHub config dir must be an absolute path: ${emptyDir}`);
+  }
+  let entries: string[];
+  try {
+    if (!fs.statSync(emptyDir).isDirectory()) {
+      throw new AgentError(`isolated GitHub config dir is not a directory: ${emptyDir}`);
+    }
+    entries = fs.readdirSync(emptyDir);
+  } catch (error: any) {
+    if (error instanceof AgentError) throw error;
+    if (error?.code === 'ENOENT') {
+      throw new AgentError(`isolated GitHub config dir does not exist: ${emptyDir}`);
+    }
+    throw new AgentError(`isolated GitHub config dir is not usable: ${emptyDir}: ${error?.message ?? error}`);
+  }
+  if (entries.length > 0) {
+    throw new AgentError(`isolated GitHub config dir is not empty: ${emptyDir}`);
+  }
+  const isolated: Record<string, string> = { ...env };
+  for (const key of ISOLATED_GITHUB_REMOVED_KEYS) delete isolated[key];
+  isolated.GH_CONFIG_DIR = emptyDir;
+  isolated.GIT_SSH_COMMAND = 'false';
+  isolated.GIT_TERMINAL_PROMPT = '0';
+  return isolated;
+}
+
+export function buildInvokeArgs(
+  options: Pick<InvokeOptions, 'sessionId' | 'addDirs' | 'permissionMode' | 'patches'>,
+): string[] {
   const cmd = [
     config.DSH_BIN,
     '--profile', config.DSH_PROFILE,
-    '--permission-mode', 'workspace-write',
+  ];
+  // `--patch` is a dsh launcher flag: it must precede the profile's own app
+  // arguments (`--permission-mode`, `--json`, the task positional).
+  for (const patch of options.patches ?? []) cmd.push('--patch', patch);
+  cmd.push(
+    '--permission-mode', options.permissionMode ?? DEFAULT_PERMISSION_MODE,
     '--approval-policy', 'never',
     '--add-dir', config.CACHE_DIR,
-  ];
+  );
   const dirs = options.addDirs ?? [];
   for (const dir of dirs) {
     if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cmd.push('--add-dir', dir);
@@ -112,7 +216,7 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   config.ensureStateDirs();
   const workspace = options.workspace || config.MEMORY_DIR;
   const memoryDir = options.memoryDir || config.MEMORY_DIR;
-  const env = { ...process.env } as Record<string, string>;
+  let env = { ...process.env } as Record<string, string>;
   env.DSH_HOME = config.DSH_HOME;
   env.XDG_CACHE_HOME = config.CACHE_DIR;
   env.BOT_USERNAME = config.BOT_USERNAME;
@@ -122,8 +226,13 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   env.MUGI_MEMORY_DIR = memoryDir;
   if (options.maintenance) env.MUGI_MAINTENANCE_MODE = '1';
   else delete env.MUGI_MAINTENANCE_MODE;
+  if (options.permissionMode === 'read-only') env = applyReviewerEnv(env);
+  if (options.isolatedGithub) {
+    env = applyIsolatedGithubEnv(env, options.isolatedGithubDir ?? createIsolatedGithubDir());
+  }
 
   const cmd = buildInvokeArgs(options);
+  const createdGithubDir = options.isolatedGithub && !options.isolatedGithubDir ? env.GH_CONFIG_DIR : null;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd[0], cmd.slice(1), {
       cwd: workspace,
@@ -146,10 +255,12 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
     child.on('error', (error) => {
       if (timer) clearTimeout(timer);
+      if (createdGithubDir) cleanupIsolatedGithubDir(createdGithubDir);
       reject(error);
     });
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
+      if (createdGithubDir) cleanupIsolatedGithubDir(createdGithubDir);
       const parsed = parseEvents(stdout);
       resolve({
         returncode: code ?? -1,
@@ -177,6 +288,10 @@ export async function runAgent(
     maintenance?: boolean;
     fresh?: boolean;
     timeout?: number;
+    permissionMode?: string;
+    patches?: string[];
+    isolatedGithub?: boolean;
+    isolatedGithubDir?: string;
   } = {},
 ): Promise<any> {
   const dryRun = options.dryRun ?? config.DRY_RUN;
@@ -190,6 +305,9 @@ export async function runAgent(
   }
   const usedThreadSession = Boolean(sessionId && config.SESSION_MODE === 'thread' && options.sessionKey);
   const started = Date.now();
+  // An isolated invocation must not reuse an isolation directory from a previous
+  // attempt: a retry starts from a fresh empty `GH_CONFIG_DIR`.
+  let isolatedGithubDir = options.isolatedGithubDir;
   let outcome = await invoke(prompt, {
     sessionId,
     jobId: options.jobId ?? null,
@@ -198,10 +316,15 @@ export async function runAgent(
     memoryDir: options.memoryDir,
     maintenance: options.maintenance,
     timeout: options.timeout,
+    permissionMode: options.permissionMode,
+    patches: options.patches,
+    isolatedGithub: options.isolatedGithub,
+    isolatedGithubDir,
   });
   if (usedThreadSession && isMissingSession(outcome)) {
     thread_sessions.forget(options.sessionKey!);
     sessionId = null;
+    if (options.isolatedGithub && !options.isolatedGithubDir) isolatedGithubDir = createIsolatedGithubDir();
     outcome = await invoke(prompt, {
       sessionId: null,
       jobId: options.jobId ?? null,
@@ -210,6 +333,10 @@ export async function runAgent(
       memoryDir: options.memoryDir,
       maintenance: options.maintenance,
       timeout: options.timeout,
+      permissionMode: options.permissionMode,
+      patches: options.patches,
+      isolatedGithub: options.isolatedGithub,
+      isolatedGithubDir,
     });
   }
   const durationMs = Date.now() - started;
@@ -241,3 +368,7 @@ export async function runAgent(
     prompt_chars: prompt.length,
   };
 }
+
+// Test hooks for the isolated GitHub directory helpers.
+export const createIsolatedGithubDirForTest = createIsolatedGithubDir;
+export { cleanupIsolatedGithubDir as cleanupIsolatedGithubDirForTest };

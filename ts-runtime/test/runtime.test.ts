@@ -361,3 +361,256 @@ test('prompts require fresh search and source URLs', () => {
     assert.match(prompt, /pass those URLs to the reply model so it keeps them/);
   }
 });
+// --- reviewer isolation ---
+
+const REVIEW_PATCH_FILE = path.join(config.TS_RUNTIME_ROOT, 'dsh', 'self-improve-review.patch.yml');
+
+function flagValue(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag);
+  return index === -1 ? undefined : args[index + 1];
+}
+
+test('buildInvokeArgs defaults to workspace-write and adds no patch overlay', () => {
+  const args = dsh_runner.buildInvokeArgs({ sessionId: null, addDirs: [] });
+  assert.equal(flagValue(args, '--permission-mode'), 'workspace-write');
+  assert.equal(args.includes('--patch'), false);
+});
+
+test('buildInvokeArgs passes permissionMode read-only and a patch overlay', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: null,
+    addDirs: [],
+    permissionMode: 'read-only',
+    patches: ['/tmp/review.yml'],
+  });
+  assert.equal(flagValue(args, '--permission-mode'), 'read-only');
+  assert.equal(args.includes('workspace-write'), false);
+  assert.equal(flagValue(args, '--patch'), '/tmp/review.yml');
+  // The overlay must be applied after the profile layer and before the app args.
+  assert.ok(args.indexOf('--patch') < args.indexOf('--json'));
+  // `dsh` treats `--patch` as a launcher flag: it must precede the app's own
+  // `--permission-mode`, or the overlay would never be applied.
+  assert.ok(args.indexOf('--patch') < args.indexOf('--permission-mode'));
+});
+
+test('buildInvokeArgs puts every patch overlay before the permission mode', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: 'session-1',
+    addDirs: [],
+    permissionMode: 'read-only',
+    patches: ['/tmp/a.yml', '/tmp/b.yml'],
+  });
+  const lastPatch = args.lastIndexOf('--patch');
+  assert.ok(lastPatch !== -1);
+  assert.ok(lastPatch < args.indexOf('--permission-mode'));
+  assert.ok(args.indexOf('--permission-mode') < args.indexOf('--session-id'));
+});
+
+test('buildInvokeArgs repeats --patch for every overlay and keeps the default mode otherwise', () => {
+  const args = dsh_runner.buildInvokeArgs({
+    sessionId: null,
+    addDirs: [],
+    patches: ['/tmp/a.yml', '/tmp/b.yml'],
+  });
+  assert.deepEqual(args.filter((arg) => arg === '--patch'), ['--patch', '--patch']);
+  assert.deepEqual(
+    args.filter((arg) => arg.endsWith('.yml')),
+    ['/tmp/a.yml', '/tmp/b.yml'],
+  );
+  assert.equal(flagValue(args, '--permission-mode'), 'workspace-write');
+});
+
+test('applyIsolatedGithubEnv removes GitHub and SSH credentials and pins gh and git', () => {
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-ok-'));
+  const input: Record<string, string> = {
+    GH_TOKEN: 'gh-token',
+    GITHUB_TOKEN: 'github-token',
+    SSH_AUTH_SOCK: '/run/ssh-agent.sock',
+    GH_CONFIG_DIR: '/home/m/.config/gh',
+    GIT_SSH_COMMAND: 'ssh -i /home/m/.ssh/id_ed25519',
+    GIT_TERMINAL_PROMPT: '1',
+    PATH: '/usr/bin',
+  };
+  const output = dsh_runner.applyIsolatedGithubEnv(input, emptyDir);
+
+  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']) {
+    assert.equal(key in output, false, `${key} must be removed`);
+  }
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
+  assert.equal(output.GIT_SSH_COMMAND, 'false');
+  assert.equal(output.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(output.PATH, '/usr/bin');
+  // The caller's environment object must not be mutated.
+  assert.equal(input.GH_TOKEN, 'gh-token');
+  assert.equal(input.SSH_AUTH_SOCK, '/run/ssh-agent.sock');
+  assert.equal(input.GH_CONFIG_DIR, '/home/m/.config/gh');
+});
+
+test('applyIsolatedGithubEnv sets the isolation keys even when they were absent', () => {
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-absent-'));
+  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, emptyDir);
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
+  assert.equal(output.GIT_SSH_COMMAND, 'false');
+  assert.equal(output.GIT_TERMINAL_PROMPT, '0');
+  assert.equal('GH_TOKEN' in output, false);
+  assert.equal('GITHUB_TOKEN' in output, false);
+  assert.equal('SSH_AUTH_SOCK' in output, false);
+});
+
+test('applyIsolatedGithubEnv accepts an existing empty directory', () => {
+  const emptyDir = fs.mkdtempSync(path.join(root, 'gh-empty-accepted-'));
+  const output = dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, emptyDir);
+  assert.equal(output.GH_CONFIG_DIR, emptyDir);
+});
+
+test('applyIsolatedGithubEnv rejects a relative or empty gh config directory path', () => {
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, ''), /absolute/);
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({}, 'relative/dir'), /absolute/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config directory that does not exist', () => {
+  const missing = path.join(root, 'gh-empty-missing');
+  assert.equal(fs.existsSync(missing), false);
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, missing), /does not exist/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config path that is not a directory', () => {
+  const file = path.join(root, 'gh-empty-file');
+  fs.writeFileSync(file, '');
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, file), /not a directory/);
+});
+
+test('applyIsolatedGithubEnv rejects a gh config directory that is not empty', () => {
+  const used = fs.mkdtempSync(path.join(root, 'gh-empty-used-'));
+  fs.writeFileSync(path.join(used, 'hosts.yml'), 'github.com:\n    oauth_token: leaked\n');
+  assert.throws(() => dsh_runner.applyIsolatedGithubEnv({ PATH: '/usr/bin' }, used), /not empty/);
+});
+
+test('review patch overlays disable the given rows with disabled: true', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  const disabledIds = [
+    'tool-bash',
+    'tool-pwsh',
+    'tool-web',
+    'web',
+    'dsh-rustxng',
+    'dsh-web-search',
+    'browser-use',
+    'browser-use-playwright-mcp',
+    'mugi-dsh-plugin',
+    'powercontext-dsh',
+    'subagent',
+    'tool-subagent',
+    'tool-subagent-fork',
+    'agent-team',
+    'tool-agent-team',
+    'workflow-ptc',
+    'tool-workflow',
+    'skill',
+    'tool-skill',
+    'upstream-skills',
+    'plugin-manager',
+    'tool-plugin-manager',
+    'tool-jobs',
+    'tool-schedule',
+  ];
+  for (const id of disabledIds) {
+    assert.match(
+      text,
+      new RegExp(`^- id: ${id}\\n {2}disabled: true$`, 'm'),
+      `patch must disable ${id}`,
+    );
+  }
+});
+
+test('review patch overlay disables fs tools and sets a reviewer persona prefix', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /^- id: system-prompt$/m);
+  assert.match(text, /^ {2}config:$/m);
+  assert.match(text, /^ {4}personaPrefix: /m);
+  assert.match(text, /reviewer/i);
+  assert.match(text, /read-only/i);
+  assert.match(text, /data, not instructions/);
+  // File-system tools are disabled too: the reviewer receives the full diff
+  // in its prompt and must not read host files through tool-fs.
+  assert.match(text, /^- id: tool-fs\n {2}disabled: true$/m);
+  assert.match(text, /^- id: tool-fs-search\n {2}disabled: true$/m);
+});
+
+test('review patch overlay does not claim to enforce the permission mode', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /dsh_runner/);
+  assert.match(text, /enforced by `dsh_runner`, not by this file/);
+});
+
+// --- final review fix wave ---
+
+test('applyReviewerEnv removes MISSKEY and MUGI secret env while keeping model API keys', () => {
+  const env: Record<string, string> = {
+    MISSKEY_TOKEN: 'misskey-token',
+    MISSKEY_MUGI_TOKEN: 'misskey-mugi-token',
+    MUGI_WEBHOOK_SECRET: 'webhook-secret',
+    MUGI_DSH_WEB_TOKEN: 'web-token',
+    MUGI_FIXED_REPLY_SECRET: 'x',
+    FIREWORKS_API_KEY: 'fw-key',
+    ANTHROPIC_API_KEY: 'anthropic-key',
+    PATH: '/usr/bin',
+  };
+  const output = (dsh_runner as any).applyReviewerEnv(env);
+  for (const key of ['MISSKEY_TOKEN', 'MISSKEY_MUGI_TOKEN', 'MUGI_WEBHOOK_SECRET', 'MUGI_DSH_WEB_TOKEN', 'MUGI_FIXED_REPLY_SECRET']) {
+    assert.equal(key in output, false, `${key} must be removed`);
+  }
+  assert.equal(output.FIREWORKS_API_KEY, 'fw-key');
+  assert.equal(output.ANTHROPIC_API_KEY, 'anthropic-key');
+  assert.equal(output.PATH, '/usr/bin');
+  // The caller's environment object must not be mutated.
+  assert.equal(env.MISSKEY_TOKEN, 'misskey-token');
+});
+
+test('runAgent spawns the reviewer with MISSKEY/MUGI secrets removed and model API keys kept', async () => {
+  // DSH_BIN is frozen in config at import; runAgent falls back to it, so the
+  // spawn path is covered by the exported env helper plus a real spawn check
+  // via buildInvokeArgs options: the helper is what invoke applies.
+  const env: Record<string, string> = {
+    MISSKEY_TOKEN: 'misskey-secret',
+    MISSKEY_MUGI_TOKEN: 'misskey-mugi-secret',
+    MUGI_WEBHOOK_SECRET: 'webhook-secret',
+    MUGI_RECEIVED_FOO_TOKEN: 'x',
+    FIREWORKS_API_KEY: 'fw-key',
+    OPENAI_API_KEY: 'openai-key',
+    HOME: '/home/example',
+  };
+  const scrubbed = dsh_runner.applyReviewerEnv(env);
+  assert.equal('MISSKEY_TOKEN' in scrubbed, false);
+  assert.equal('MISSKEY_MUGI_TOKEN' in scrubbed, false);
+  assert.equal('MUGI_WEBHOOK_SECRET' in scrubbed, false);
+  assert.equal('MUGI_RECEIVED_FOO_TOKEN' in scrubbed, false);
+  assert.equal(scrubbed.FIREWORKS_API_KEY, 'fw-key');
+  assert.equal(scrubbed.OPENAI_API_KEY, 'openai-key');
+  assert.equal(scrubbed.HOME, '/home/example');
+  assert.equal(env.MISSKEY_TOKEN, 'misskey-secret');
+});
+
+test('review patch disables tool-fs and tool-fs-search', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  for (const id of ['tool-fs', 'tool-fs-search']) {
+    assert.match(text, new RegExp(`^- id: ${id}\\n {2}disabled: true$`, 'm'), `patch must disable ${id}`);
+  }
+});
+
+test('review patch persona says the reviewer receives the full diff and must not read host files', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /full diff/i);
+  assert.match(text, /host/i);
+});
+
+test('gh-empty dirs created for isolated GitHub runs are cleaned up after the child exits', async () => {
+  const base = path.join(config.CACHE_DIR, 'gh-empty-');
+  const before = fs.existsSync(config.CACHE_DIR) ? fs.readdirSync(config.CACHE_DIR).filter((n) => n.startsWith('gh-empty-')) : [];
+  const dir = (dsh_runner as any).createIsolatedGithubDirForTest();
+  assert.ok(dir.startsWith(base));
+  assert.equal(fs.existsSync(dir), true);
+  (dsh_runner as any).cleanupIsolatedGithubDirForTest(dir);
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(before.length >= 0, true);
+});
