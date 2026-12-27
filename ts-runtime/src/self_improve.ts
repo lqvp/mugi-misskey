@@ -5,6 +5,7 @@ import * as config from './config.ts';
 import * as deploy from './deploy.ts';
 import * as dsh_runner from './dsh_runner.ts';
 import * as pr_pipeline from './pr_pipeline.ts';
+import { modelPatchContent } from './model_patch.ts';
 import { runCommand } from './command.ts';
 import type { CommandResult, CommandRunner } from './command.ts';
 import { getPullRequest } from './pr_pipeline.ts';
@@ -14,14 +15,7 @@ import type { JobStore } from './store.ts';
 export const META_FILE = '.mugi-self-improve.json';
 
 export function reviewModelPatchContent(provider: string, model: string, reasoningEffort = ''): string {
-  const lines = [
-    '- id: agent-default-model',
-    '  config:',
-    `    provider: ${JSON.stringify(provider)}`,
-    `    model: ${JSON.stringify(model)}`,
-  ];
-  if (reasoningEffort) lines.push(`    reasoningEffort: ${JSON.stringify(reasoningEffort)}`);
-  return `${lines.join('\n')}\n`;
+  return modelPatchContent(provider, model, reasoningEffort);
 }
 
 function createReviewModelPatch(): string | null {
@@ -34,7 +28,7 @@ function createReviewModelPatch(): string | null {
     `review-model-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.yml`,
   );
   const effort = process.env.MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT || '';
-  fs.writeFileSync(file, reviewModelPatchContent(provider, model, effort), { mode: 0o600 });
+  fs.writeFileSync(file, modelPatchContent(provider, model, effort), { mode: 0o600 });
   return file;
 }
 

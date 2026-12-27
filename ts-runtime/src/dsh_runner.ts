@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as config from './config.ts';
 import * as thread_sessions from './thread_sessions.ts';
+import { modelPatchContent } from './model_patch.ts';
 
 export class AgentError extends Error {}
 
@@ -58,10 +59,11 @@ function writeDebugLog(jobId: number | null, stdout: string, stderr: string): vo
   }
 }
 
-function parseEvents(stdout: string): { sessionSeen: string | null; final: any; errorMessage: string | null } {
+function parseEvents(stdout: string): { sessionSeen: string | null; final: any; errorMessage: string | null; toolCalls: number } {
   let sessionSeen: string | null = null;
   let final: any = null;
   let errorMessage: string | null = null;
+  let toolCalls = 0;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
@@ -71,13 +73,56 @@ function parseEvents(stdout: string): { sessionSeen: string | null; final: any; 
     if (event.type === 'session' && typeof event.sessionId === 'string' && event.sessionId) sessionSeen = event.sessionId;
     else if (event.type === 'final') final = event;
     else if (event.type === 'error' && typeof event.message === 'string' && event.message) errorMessage = event.message;
+    else if (event.type === 'tool_call') toolCalls += 1;
   }
-  return { sessionSeen, final, errorMessage };
+  return { sessionSeen, final, errorMessage, toolCalls };
 }
 
 function isMissingSession(outcome: any): boolean {
   const message = `${outcome.errorMessage || outcome.stderr || ''}`;
   return message.includes('session') && (message.includes('does not exist') || message.includes('unknown'));
+}
+
+/**
+ * True when a failed DSH turn looks like a provider quota or rate-limit
+ * failure. A failed turn that already executed tool calls is never eligible:
+ * replaying it could duplicate Misskey writes or file edits.
+ */
+export function isLimitFailure(outcome: any): boolean {
+  if (!outcome || outcome.timedOut) return false;
+  const reason = outcome.final?.reason;
+  const failed = outcome.returncode !== 0
+    || !outcome.final
+    || Boolean(reason && typeof reason === 'object' && reason.kind && reason.kind !== 'completed');
+  if (!failed) return false;
+  const error = reason && typeof reason === 'object' ? reason.error : null;
+  const text = [
+    error?.code,
+    error?.status,
+    error?.message,
+    outcome.errorMessage,
+    outcome.stderr,
+  ].filter((value) => value !== undefined && value !== null && value !== '').map(String).join(' ');
+  return /billing_error|usage cap|quota|rate[-_ ]?limit|\b402\b|\b429\b/i.test(text);
+}
+
+function createFallbackModelPatch(): string | null {
+  if (!config.DSH_FALLBACK_PROVIDER || !config.DSH_FALLBACK_MODEL) return null;
+  config.ensureStateDirs();
+  const file = path.join(
+    config.CACHE_DIR,
+    `fallback-model-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.yml`,
+  );
+  fs.writeFileSync(
+    file,
+    modelPatchContent(
+      config.DSH_FALLBACK_PROVIDER,
+      config.DSH_FALLBACK_MODEL,
+      config.DSH_FALLBACK_REASONING_EFFORT,
+    ),
+    { mode: 0o600 },
+  );
+  return file;
 }
 
 export type InvokeOptions = {
@@ -270,6 +315,7 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
         sessionSeen: parsed.sessionSeen,
         final: parsed.final,
         errorMessage: parsed.errorMessage,
+        toolCalls: parsed.toolCalls,
       });
     });
     child.stdin.end(prompt);
@@ -338,6 +384,33 @@ export async function runAgent(
       isolatedGithub: options.isolatedGithub,
       isolatedGithubDir,
     });
+  }
+  if (isLimitFailure(outcome) && (outcome.toolCalls ?? 0) === 0) {
+    const fallbackPatch = createFallbackModelPatch();
+    if (fallbackPatch) {
+      try {
+        // Replay on the fallback model in a fresh session. A failed primary
+        // session may hold a partial failed turn; replaying its prompt into it
+        // could duplicate content. The thread mapping is updated to the new
+        // session after a successful fallback below.
+        sessionId = null;
+        outcome = await invoke(prompt, {
+          sessionId,
+          jobId: options.jobId ?? null,
+          workspace: options.workspace,
+          addDirs: options.addDirs,
+          memoryDir: options.memoryDir,
+          maintenance: options.maintenance,
+          timeout: options.timeout,
+          permissionMode: options.permissionMode,
+          patches: [...(options.patches ?? []), fallbackPatch],
+          isolatedGithub: options.isolatedGithub,
+          isolatedGithubDir: options.isolatedGithubDir,
+        });
+      } finally {
+        try { fs.rmSync(fallbackPatch, { force: true }); } catch { /* advisory */ }
+      }
+    }
   }
   const durationMs = Date.now() - started;
   if (outcome.sessionSeen && config.SESSION_MODE === 'persistent' && !sessionId && !options.fresh) writeSessionId(outcome.sessionSeen);

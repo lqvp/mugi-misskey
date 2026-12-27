@@ -202,10 +202,15 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 | `MUGI_SELF_IMPROVE_REVIEW_PROVIDER` | 未設定 | レビュー DSH の provider 上書き（空ならプロファイル既定） |
 | `MUGI_SELF_IMPROVE_REVIEW_MODEL` | 未設定 | レビュー DSH の model 上書き（provider と両方設定したときだけ有効） |
 | `MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT` | 未設定 | レビュー DSH の reasoningEffort 上書き |
+| `MUGI_DSH_FALLBACK_PROVIDER` | 未設定 | 主モデルが API 上限・レート制限で失敗したときのフォールバック provider（空なら無効） |
+| `MUGI_DSH_FALLBACK_MODEL` | 未設定 | フォールバック先の model（provider と両方設定したときだけ有効） |
+| `MUGI_DSH_FALLBACK_REASONING_EFFORT` | 未設定 | フォールバック時の reasoningEffort |
 | `MUGI_DEPLOY_BACKUP_DIR` | `~/.local/state/mugi/deploy-backups` | デプロイ前バックアップの保存先 |
 | `MUGI_DEPLOY_PENDING_PATH` | `~/.local/state/mugi/deploy_pending.json` | デプロイ保留状態のパス |
 | `MUGI_DEPLOY_SERVICES` | `mugi-receiver.service,mugi-worker.service` | 再起動するサービス |
 | `MUGI_DEPLOY_PLUGIN_DIR` / `MUGI_DEPLOY_TS_RUNTIME_DIR` / `MUGI_DEPLOY_RUNTIME_DIR` | `~/mugi/dsh-plugin` / `~/mugi/runtime-ts` / `~/mugi/runtime` | 同期先のディレクトリ |
+
+主モデルが API の上限・レート制限（402 / 429、`billing_error`、`quota`、`rate limit`）で失敗し、そのターンにツール呼び出しがない場合は、`MUGI_DSH_FALLBACK_PROVIDER` と `MUGI_DSH_FALLBACK_MODEL` のモデルへ一時オーバーレイで切り替えて 1 回だけ再実行します。ツール呼び出し後に失敗したターンは、Misskey 投稿やファイル編集の重複を避けるためフォールバックしません。実行ホストの `mugi` プロファイルには `tokenharbor` ルートと `deepseek-v4.1-flash-1214` モデルを登録し、`dsh.env` で `tokenharbor` / `deepseek-v4.1-flash-1214` / `medium` を指定しています。
 
 Python 版のフォールバック runtime では、`self-improve` は従来どおりエージェントが commit / push して PR を作る手動フローのままです。自動チェック・レビュー・マージ・デプロイは TypeScript runtime にだけ実装しています。
 
