@@ -368,6 +368,20 @@ test('prompts require fresh search and source URLs', () => {
     assert.match(prompt, /pass those URLs to the reply model so it keeps them/);
   }
 });
+
+test('prompts require full @user@host mentions for remote users', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-28T00:00:00+09:00');
+    assert.match(prompt, /always include their host as @user@host, never bare @user/);
+  }
+});
+
+test('wander prompt limits explore and create seeds to items added today', () => {
+  const prompt = prompts.build('wander', { items: [] }, '2026-12-28T00:00:00+09:00');
+  assert.match(prompt, /use only items that were added to curiosity\.md today/);
+  assert.match(prompt, /do not use seeds carried over from earlier days/);
+  assert.match(prompt, /the JST date of 2026-12-28T00:00:00\+09:00/);
+});
 // --- reviewer isolation ---
 
 const REVIEW_PATCH_FILE = path.join(config.TS_RUNTIME_ROOT, 'dsh', 'self-improve-review.patch.yml');
