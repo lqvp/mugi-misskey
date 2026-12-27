@@ -161,7 +161,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 - ワークツリーは `git worktree` で作り、ブランチは `chore/self-improve` と `chore/memory-organize` を使います。会話レーンの `mugi-memory` main は触りません。
 
   ```sh
-  git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+  git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
   git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout init --no-cone
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout set '/*' '!private/'
@@ -172,6 +172,8 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 - `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
 - CLI は `python3 -m mugi_runtime.cli self-improve` と `python3 -m mugi_runtime.cli memory-organize`。スケジュールは `scheduler-plugin` が実行します。`/health` に `last_self_improve_queued_at` と `last_memory_organize_queued_at` を追加しました。
 - ワークスペースのパスは `MUGI_SELF_IMPROVE_WORKSPACE` / `MUGI_MEMORY_ORGANIZE_WORKSPACE`、タイムアウトは `MUGI_SELF_IMPROVE_TIMEOUT` / `MUGI_MEMORY_ORGANIZE_TIMEOUT` で変えられます。
+
+`self-improve` の PR の自動チェック・独立レビュー・マージ・デプロイは TypeScript runtime（`ts-runtime/`）にだけ実装しています。この Python 版はフォールバックであり、`self-improve` は従来どおりエージェントが自分で commit / push して PR を作る手動フローのままです。自動化の詳細は [ts-runtime/README.md](../ts-runtime/README.md) を参照してください。
 
 ## ホットリロード
 
@@ -291,7 +293,7 @@ cd ~/mugi/runtime
 python3 -m unittest discover -s tests
 
 # 初回のみ（メンテナンスレーン用の worktree）
-git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
 git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
 
 mkdir -p ~/.config/systemd/user

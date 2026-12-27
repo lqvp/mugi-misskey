@@ -8,8 +8,11 @@ const PRIORITY_BY_KIND: Record<string, number> = {
   notify: 20,
   wander: 0,
   'memory-organize': -10,
+  'self-improve-finish': -15,
   'self-improve': -20,
 };
+
+export { PRIORITY_BY_KIND };
 
 export type Job = {
   id: number;
@@ -104,6 +107,10 @@ export class JobStore {
 
   getByDedupeKey(dedupeKey: string): Job | null {
     return this.jobFromRow(this.db.prepare('SELECT * FROM jobs WHERE dedupe_key = ?').get(dedupeKey));
+  }
+
+  deleteJob(jobId: number): void {
+    this.db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
   }
 
   claimFixedReply(dedupeKey: string): boolean {
