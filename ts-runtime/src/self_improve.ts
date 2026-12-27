@@ -368,8 +368,8 @@ function reviewDiff(repo: string, pr: PrInfo, workspace: string, runner: Command
  * Best-effort removal of the merged head branch. The branch is not required
  * for the deploy, so a failure is reported and ignored.
  */
-function deleteRemoteBranch(branch: string, runner: CommandRunner): string | null {
-  const result = runner('git', ['push', 'origin', '--delete', branch]);
+function deleteRemoteBranch(branch: string, workspace: string, runner: CommandRunner): string | null {
+  const result = runner('git', ['-C', workspace, 'push', 'origin', '--delete', branch]);
   return result.status === 0 ? null : (result.stderr || result.stdout).trim();
 }
 
@@ -597,7 +597,7 @@ async function runPipeline(opts: {
   // the caller supplies the fallback report location.
   const deployReportPath = opts.deployReportPath;
 
-  const deleteError = deleteRemoteBranch(finalPr.headRefName, runner);
+  const deleteError = deleteRemoteBranch(finalPr.headRefName, workspace, runner);
   if (deleteError) {
     appendSection(reportPath, deployDeps, 'Branch cleanup', [
       `- branch: ${finalPr.headRefName}`,

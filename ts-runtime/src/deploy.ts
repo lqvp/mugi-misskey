@@ -615,7 +615,9 @@ export function buildDeployVerifyArgs(
 }
 
 export function spawnDeployVerify(runner: CommandRunner = runCommand): boolean {
-  const unit = `mugi-deploy-verify-${Date.now()}-${process.pid}`;
+  // Use a fixed unit name: if a verification is already active, systemd-run
+  // refuses the duplicate instead of restarting the worker a second time.
+  const unit = 'mugi-deploy-verify';
   const args = buildDeployVerifyArgs(process.execPath, CLI_PATH, unit);
   const result = runner('systemd-run', args);
   return result.status === 0;

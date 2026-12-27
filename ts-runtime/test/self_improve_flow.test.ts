@@ -457,6 +457,10 @@ test('finalizeSelfImprove merges, prepares deploy, writes pending state and requ
   assert.equal(outcome.status, 'done');
   assert.equal(outcome.restartRequested, true);
   assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), true);
+  // Remote branch cleanup runs inside the worktree instead of the worker cwd.
+  const cleanup = calls.find((c) => c.cmd === 'git' && c.args.includes('--delete'));
+  assert.ok(cleanup);
+  assert.deepEqual(cleanup.args.slice(0, 2), ['-C', workspace]);
   // The approve verdict is still recorded on the PR as a comment.
   assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'comment'), true);
   // The reviewer ran isolated, read-only, in the worktree, with the review patch.

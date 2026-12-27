@@ -661,14 +661,14 @@ test('buildDeployVerifyArgs includes --user --collect --unit=<unit> <node> <cli>
   ]);
 });
 
-test('spawnDeployVerify invokes systemd-run with a unique unit name', () => {
+test('spawnDeployVerify uses a fixed unit name so concurrent verifications cannot duplicate', () => {
   const { runner, calls } = recordingRunner(() => ok());
   assert.equal(spawnDeployVerify(runner), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, 'systemd-run');
   assert.equal(calls[0].args[0], '--user');
   assert.equal(calls[0].args[1], '--collect');
-  assert.match(calls[0].args[2], /^--unit=mugi-deploy-verify-/);
+  assert.equal(calls[0].args[2], '--unit=mugi-deploy-verify');
   const setenv = calls[0].args.filter((arg) => arg.startsWith('--setenv='));
   assert.ok(setenv.length > 0);
   const nodeIndex = calls[0].args.findIndex((arg) => /node/.test(arg) && !arg.startsWith('--'));
