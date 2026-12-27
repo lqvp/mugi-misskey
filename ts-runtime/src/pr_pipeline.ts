@@ -377,8 +377,13 @@ export function mergePullRequest(
   if (after.headRefOid !== expected.head) {
     throw new StalePrError('PR head changed during merge');
   }
-  if (after.state !== 'MERGED' || after.mergeCommit === null) {
+  if (after.state !== 'MERGED') {
     throw new MergeNotCompletedError(`PR did not merge: state is ${after.state}`);
+  }
+  if (after.mergeCommit === null) {
+    // A merged PR without a merge commit (e.g. a squash or rebase merge)
+    // cannot be deployed or rolled back, so the caller must not continue.
+    throw new MergeNotCompletedError('PR merged but no merge commit was produced');
   }
   return after;
 }

@@ -546,17 +546,85 @@ function sleep(ms: number): Promise<void> {
  */
 export async function drainForRestart(
   isStopping: () => boolean,
-  opts: { timeoutSeconds?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+  opts: {
+    timeoutSeconds?: number;
+    pollMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+  } = {},
 ): Promise<boolean> {
   const timeoutSeconds = opts.timeoutSeconds ?? config.SELF_IMPROVE_RESTART_TIMEOUT_SECONDS;
   const pollMs = opts.pollMs ?? 500;
   const wait = opts.sleep ?? sleep;
-  const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
+  const clock = opts.now ?? Date.now;
+  const deadline = clock() + Math.max(0, timeoutSeconds) * 1000;
   for (;;) {
     if (isStopping()) return true;
-    if (Date.now() >= deadline) return false;
+    if (clock() >= deadline) return false;
     await wait(pollMs);
   }
+}
+
+export type WorkerLoopDeps = {
+  createJobStore?: () => store.JobStore;
+  readPending?: () => deploy.DeployPending | null;
+  spawnDeployVerify?: () => boolean;
+  processJob?: (job: any, jobStore: store.JobStore) => Promise<{ restartRequested?: boolean } | void>;
+  drain?: (isStopping: () => boolean) => Promise<boolean>;
+  isStopping?: () => boolean;
+  pollSeconds?: number;
+};
+
+/**
+ * The claim/process/drain loop without the lock file, signal handlers, or
+ * process exit code, so the restart path can be tested with injected
+ * dependencies. Returns the exit code the caller should apply (`1` when the
+ * restart unit never stopped the worker).
+ */
+export async function runWorkerLoop(deps: WorkerLoopDeps = {}): Promise<{ exitCode: number }> {
+  const jobStore = (deps.createJobStore ?? (() => new store.JobStore(config.DB_PATH)))();
+  const runJob = deps.processJob ?? ((job: any, store_: store.JobStore) => processJob(job, store_));
+  const isStopping = deps.isStopping ?? (() => false);
+  const pollSeconds = deps.pollSeconds ?? 1;
+  let lastMaintenance = 0;
+  let restartRequested = false;
+  let exitCode = 0;
+  try {
+    while (!isStopping()) {
+      const job = jobStore.claimNext();
+      if (!job) {
+        const now = Date.now() / 1000;
+        if (now - lastMaintenance >= config.SYNC_RETRY_SECONDS) {
+          try { retryFailedSync(jobStore); } catch (error: any) { errorLog(`idle sync retry failed: ${error.message}`); }
+          try { notify_scan.enqueueRetries(jobStore); } catch (error: any) { errorLog(`idle notify retry enqueue failed: ${error.message}`); }
+          lastMaintenance = now;
+        }
+        await sleep(pollSeconds * 1000);
+        continue;
+      }
+      const outcome = await runJob(job, jobStore);
+      if (outcome?.restartRequested) {
+        restartRequested = true;
+        break;
+      }
+    }
+    if (restartRequested) {
+      // The job row is already done; hand the restart to a transient unit that
+      // runs outside this worker's cgroup, then wait to be replaced.
+      const spawn = deps.spawnDeployVerify ?? (() => deploy.spawnDeployVerify());
+      if (!spawn()) errorLog('deploy verify spawn failed; the worker will exit non-zero after the drain timeout');
+      log('draining for restart');
+      const drain = deps.drain ?? ((stopping: () => boolean) => drainForRestart(stopping));
+      const terminated = await drain(isStopping);
+      if (!terminated) {
+        errorLog(`no SIGTERM within ${config.SELF_IMPROVE_RESTART_TIMEOUT_SECONDS}s; exiting non-zero so systemd restarts the worker`);
+        exitCode = 1;
+      }
+    }
+  } finally {
+    jobStore.close();
+  }
+  return { exitCode };
 }
 
 export async function runWorker(pollSeconds = 1): Promise<void> {
@@ -585,10 +653,9 @@ export async function runWorker(pollSeconds = 1): Promise<void> {
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
   log(`worker started dry_run=${config.DRY_RUN} db=${config.DB_PATH}`);
-
-  // A previous worker may have been killed between writing the pending state
-  // and the restart unit finishing; re-run the verification once.
   try {
+    // A previous worker may have been killed between writing the pending state
+    // and the restart unit finishing; re-run the verification once.
     if (deploy.readPending()) {
       warn('deploy pending state found on startup; spawning deploy verify');
       if (!deploy.spawnDeployVerify()) errorLog('deploy verify spawn failed on startup');
@@ -597,41 +664,14 @@ export async function runWorker(pollSeconds = 1): Promise<void> {
     errorLog(`deploy pending check failed on startup: ${error?.message || error}`);
   }
 
-  let lastMaintenance = 0;
-  let restartRequested = false;
   try {
-    while (!stopping) {
-      const job = jobStore.claimNext();
-      if (!job) {
-        const now = Date.now() / 1000;
-        if (now - lastMaintenance >= config.SYNC_RETRY_SECONDS) {
-          try { retryFailedSync(jobStore); } catch (error: any) { errorLog(`idle sync retry failed: ${error.message}`); }
-          try { notify_scan.enqueueRetries(jobStore); } catch (error: any) { errorLog(`idle notify retry enqueue failed: ${error.message}`); }
-          lastMaintenance = now;
-        }
-        await sleep(pollSeconds * 1000);
-        continue;
-      }
-      const outcome = await processJob(job, jobStore);
-      if (outcome?.restartRequested) {
-        restartRequested = true;
-        break;
-      }
-    }
-    if (restartRequested) {
-      // The job row is already done; hand the restart to a transient unit that
-      // runs outside this worker's cgroup, then wait to be replaced.
-      const spawned = deploy.spawnDeployVerify();
-      if (!spawned) errorLog('deploy verify spawn failed; the worker will exit non-zero after the drain timeout');
-      log('draining for restart');
-      const terminated = await drainForRestart(() => stopping);
-      if (!terminated) {
-        errorLog(`no SIGTERM within ${config.SELF_IMPROVE_RESTART_TIMEOUT_SECONDS}s; exiting non-zero so systemd restarts the worker`);
-        process.exitCode = 1;
-      }
-    }
+    const { exitCode } = await runWorkerLoop({
+      createJobStore: () => jobStore,
+      isStopping: () => stopping,
+      pollSeconds,
+    });
+    if (exitCode !== 0) process.exitCode = exitCode;
   } finally {
-    jobStore.close();
     try { fs.closeSync(lockFd); } catch { /* ignore */ }
     try { fs.unlinkSync(config.WORKER_LOCK); } catch { /* ignore */ }
     log('worker stopped');

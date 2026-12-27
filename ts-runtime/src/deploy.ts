@@ -365,7 +365,25 @@ export function clearPending(file: string = defaultPendingFile()): void {
 
 // --- report ---
 
+/**
+ * Append a section to a report. A missing or unwritable report must never
+ * break the deploy: the pending state has already been cleared by the time the
+ * caller appends, so a throw here would lose the result. Failures are logged
+ * and swallowed.
+ */
 export function appendReport(file: string, section: string): void {
+  if (!file) {
+    console.error('deploy report path is empty; skipping the report section');
+    return;
+  }
+  try {
+    appendReportStrict(file, section);
+  } catch (error: any) {
+    console.error(`could not append to ${file}: ${error?.message ?? error}`);
+  }
+}
+
+function appendReportStrict(file: string, section: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const body = section.endsWith('\n') ? section : `${section}\n`;
   fs.appendFileSync(file, body, 'utf8');

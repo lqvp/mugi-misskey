@@ -20,10 +20,12 @@ fs.mkdirSync(process.env.MUGI_ENV_DIR, { recursive: true });
 
 const config = await import('../src/config.ts');
 const store = await import('../src/store.ts');
+const deploy = await import('../src/deploy.ts');
 const worker = await import('../src/worker.ts');
 const prompts = await import('../src/prompts.ts');
 const self_improve = await import('../src/self_improve.ts');
 const scheduler = await import('../src/scheduler.ts');
+const dsh_runner = await import('../src/dsh_runner.ts');
 import type { CommandResult, CommandRunner } from '../src/command.ts';
 import type { PrCheck, PrInfo } from '../src/pr_pipeline.ts';
 
@@ -95,6 +97,10 @@ function fakeRunner(opts: {
   reviewHead?: string;
   worktreeBranch?: string;
   mainBranch?: string;
+  // What `gh pr view` reports for mergeCommit once the PR is merged. `null`
+  // models a merged PR without a merge commit (e.g. a squash merge), which
+  // must fail before any deploy step runs.
+  mergeCommit?: { oid: string } | null;
   failOn?: (cmd: string, args: string[]) => CommandResult | null;
 }): { runner: CommandRunner; calls: Call[]; state: { viewCount: number; merged: boolean; mergeHead?: string } } {
   const calls: Call[] = [];
@@ -104,6 +110,7 @@ function fakeRunner(opts: {
   const reviewHead = opts.reviewHead ?? basePr.headRefOid;
   const worktreeBranch = opts.worktreeBranch ?? 'chore/self-improve-20261227-12';
   const mainBranch = opts.mainBranch ?? 'main';
+  const mergedCommit = opts.mergeCommit === undefined ? { oid: 'merge789' } : opts.mergeCommit;
   const runner: CommandRunner = (cmd, args, callOpts) => {
     calls.push({ cmd, args, opts: callOpts });
     const forced = opts.failOn?.(cmd, args);
@@ -139,7 +146,7 @@ function fakeRunner(opts: {
           return ok(JSON.stringify({
             ...basePr,
             state: 'MERGED',
-            mergeCommit: { oid: 'merge789' },
+            mergeCommit: mergedCommit,
             headRefOid: state.mergeHead ?? basePr.headRefOid,
           }));
         }
@@ -243,6 +250,7 @@ test('config exposes the self-improve pipeline defaults', () => {
     'runtime/systemd/**',
     'ts-runtime/src/self_improve*',
     'ts-runtime/src/deploy*',
+    'ts-runtime/dsh/**',
     'plugin/tool_cards_manifest.json',
   ]);
   assert.deepEqual(config.SELF_IMPROVE_SECRET_PATTERNS, ['private/**', '.env*', '*.pem', '*.key', 'credentials*']);
@@ -252,10 +260,23 @@ test('config exposes the self-improve pipeline defaults', () => {
   assert.match(config.HEALTH_URL, /\/health$/);
   assert.ok(path.isAbsolute(config.DEPLOY_PENDING_PATH));
   assert.ok(path.isAbsolute(config.DEPLOY_BACKUP_DIR));
-  assert.ok(path.isAbsolute(config.GH_EMPTY_CONFIG_DIR));
   assert.equal(config.DEPLOY_PLUGIN_DIR, config.PLUGIN_DIR);
   assert.equal(config.DEPLOY_RUNTIME_DIR, config.RUNTIME_DIR);
   assert.ok(config.DEPLOY_TS_RUNTIME_DIR.endsWith('runtime-ts'));
+});
+
+test('the reviewer overlay is a protected path', () => {
+  // The overlay decides which plugins mount for the review DSH, so a
+  // self-improve PR must not be able to weaken it.
+  const overlay = path.relative(
+    path.dirname(config.TS_RUNTIME_ROOT),
+    config.SELF_IMPROVE_REVIEW_PATCH,
+  );
+  assert.equal(overlay, 'ts-runtime/dsh/self-improve-review.patch.yml');
+  assert.equal(
+    self_improve.checkLocalGuardrails([overlay]).some((error) => /protected/.test(error)),
+    true,
+  );
 });
 
 // --- prompt ---
@@ -444,9 +465,9 @@ test('finalizeSelfImprove merges, prepares deploy, writes pending state and requ
   const prepared = deployCalls.find((c) => c.kind === 'prepareDeploy');
   assert.equal(prepared?.opts.mergeCommit, 'merge789');
   assert.equal(prepared?.opts.jobId, jobId);
-  const pending = self_improve.deploy.readPending();
-  assert.equal(pending.mergeCommit, 'merge789');
-  assert.equal(pending.jobId, jobId);
+  const pendingCall = deployCalls.find((c) => c.kind === 'writePending');
+  assert.equal(pendingCall?.pending.mergeCommit, 'merge789');
+  assert.equal(pendingCall?.pending.jobId, jobId);
   const report = fs.readFileSync(reportPath, 'utf8');
   assert.match(report, /merge789/);
   assert.match(report, /deploy/i);
@@ -652,6 +673,145 @@ test('finalizeSelfImprove fails when deploy preparation throws', async () => {
   db.close();
 });
 
+test('finalizeSelfImprove still deploys when the report could not be written', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-no-report');
+  const [jobId] = db.enqueue('self-improve', 'finalize-no-report', {});
+  const claimed = db.claimNext()!;
+  const { runner, calls } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const deployCalls: any[] = [];
+  const logs: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: any[]) => { logs.push(args.join(' ')); };
+  let outcome: any;
+  try {
+    outcome = await self_improve.finalizeSelfImprove({
+      job: claimed,
+      result: { text: 'agent report' },
+      context: { workspace, branch: 'chore/self-improve-20261227-12' },
+      // The worker's saveReport returned null (e.g. the report dir is unwritable).
+      reportPath: null,
+      jobStore: db,
+      runner,
+      runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+      deploy: fakeDeploy(deployCalls),
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, true);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), true);
+  // Deploy preparation and pending state still happen; no report file is touched.
+  const prepared = deployCalls.find((c) => c.kind === 'prepareDeploy');
+  assert.equal(prepared?.opts.mergeCommit, 'merge789');
+  assert.match(String(prepared?.opts.reportPath), /self-improve-/);
+  const pending = deployCalls.find((c) => c.kind === 'writePending');
+  assert.equal(pending?.pending.mergeCommit, 'merge789');
+  assert.equal(deployCalls.some((c) => c.kind === 'appendReport'), false);
+  assert.equal(logs.some((line) => /report/i.test(line)), true);
+  db.close();
+});
+
+test('finalizeSelfImprove fails when the merge produced no merge commit', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-no-merge-commit');
+  const [jobId] = db.enqueue('self-improve', 'finalize-no-merge-commit', {});
+  // The PR reports MERGED but no merge commit (e.g. a squash merge): the
+  // pipeline must stop before preparing a deploy.
+  const { runner, state } = fakeRunner({ changedFiles: ['docs/x.md'], mergeCommit: null });
+  const deployCalls: any[] = [];
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath: path.join(root, 'reports/no-merge-commit.md'),
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: {
+      ...fakeDeploy(deployCalls),
+      // A merged PR with a null mergeCommit must not reach the deploy step.
+      prepareDeploy: (...args: any[]) => {
+        deployCalls.push({ kind: 'prepareDeploy', opts: args[0] });
+        throw new Error('prepareDeploy must not run');
+      },
+    },
+  });
+  assert.equal(state.merged, true);
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /merge commit/i);
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(deployCalls.some((c) => c.kind === 'prepareDeploy'), false);
+  assert.equal(deployCalls.some((c) => c.kind === 'writePending'), false);
+  db.close();
+});
+
+// --- default dependency wiring ---
+
+test('finalizeSelfImprove reaches the real reviewer and deploy defaults when no deps are injected', async () => {
+  // No module-export mutation: with no injected deps the pipeline calls the
+  // real `dsh_runner.runAgent` (whose missing DSH_BIN fails the review step)
+  // and the real `deploy.prepareDeploy` (reached once the review is injected,
+  // where the fake runner fails preparation). Neither path may be a TypeError
+  // from missing wiring.
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-default-wiring');
+  const [jobId] = db.enqueue('self-improve', 'finalize-default-wiring', {});
+  const claimed = db.claimNext()!;
+  const { runner, calls } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const reportPath = path.join(root, 'reports/default-wiring.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: claimed,
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    sleep: async () => {},
+  });
+
+  // The real reviewer ran (and failed to spawn the unconfigured DSH_BIN), so
+  // the default `runReview` wiring is what executed; the failure is recorded
+  // as a review failure, not a crash.
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /review failed/);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /## Review\n\n- failed: spawn/);
+  db.close();
+});
+
+test('finalizeSelfImprove reaches the real deploy defaults when only the reviewer is injected', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-default-deploy');
+  const [jobId] = db.enqueue('self-improve', 'finalize-default-deploy', {});
+  const claimed = db.claimNext()!;
+  const { runner, calls } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const reportPath = path.join(root, 'reports/default-deploy.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: claimed,
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    sleep: async () => {},
+  });
+
+  // The default deploy path was reached and failed preparation on the fake
+  // runner, not on a missing wiring (which would be a TypeError instead).
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /deploy preparation failed/);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), true);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /Review/);
+  assert.match(report, /approve/);
+  assert.match(report, /Deploy preparation failed/);
+  db.close();
+});
+
 // --- processFinishJob ---
 
 test('processFinishJob runs the pipeline for a legacy chore/self-improve PR', async () => {
@@ -810,4 +970,104 @@ test('processJob propagates a restart request from a finish job', async () => {
   assert.deepEqual(result, { restartRequested: true });
   assert.equal(db.get(claimed.id)!.status, 'done');
   db.close();
+});
+
+// --- drain and restart ---
+
+test('drainForRestart returns true when SIGTERM arrives before the deadline', async () => {
+  let polls = 0;
+  const terminated = await worker.drainForRestart(
+    () => polls >= 2,
+    { timeoutSeconds: 60, pollMs: 10, sleep: async () => { polls += 1; } },
+  );
+  assert.equal(terminated, true);
+  assert.equal(polls, 2);
+});
+
+test('drainForRestart returns true immediately when the worker is already stopping', async () => {
+  let sleeps = 0;
+  const terminated = await worker.drainForRestart(
+    () => true,
+    { timeoutSeconds: 60, pollMs: 10, sleep: async () => { sleeps += 1; } },
+  );
+  assert.equal(terminated, true);
+  assert.equal(sleeps, 0);
+});
+
+test('drainForRestart returns false when no SIGTERM arrives before the deadline', async () => {
+  let now = 0;
+  let sleeps = 0;
+  const terminated = await worker.drainForRestart(
+    () => false,
+    {
+      timeoutSeconds: 1,
+      pollMs: 400,
+      now: () => now,
+      sleep: async () => { sleeps += 1; now += 400; },
+    },
+  );
+  assert.equal(terminated, false);
+  // It stops polling once the deadline passes instead of looping forever.
+  assert.equal(sleeps, 3);
+});
+
+test('runWorker drains and exits non-zero when the restart unit never stops it', async () => {
+  const spawns: number[] = [];
+  let claimed = 0;
+  // The restart path only needs a stub job store: no sqlite, no lock file, and
+  // no real systemd or gh call.
+  const result = await worker.runWorkerLoop({
+    createJobStore: () => ({
+      recoverRunning: () => 0,
+      claimNext: () => (claimed === 0 ? { id: 1, kind: 'self-improve-finish', payload: { pr: 65 } } : null),
+      close: () => {},
+    }) as any,
+    readPending: () => null,
+    spawnDeployVerify: () => { spawns.push(1); return true; },
+    processJob: async () => {
+      claimed += 1;
+      return { restartRequested: true };
+    },
+    drain: () => Promise.resolve(false),
+    pollSeconds: 0.001,
+  });
+
+  assert.equal(claimed, 1);
+  assert.equal(spawns.length, 1);
+  // The loop reports the non-zero exit code it would have set.
+  assert.equal(result.exitCode, 1);
+});
+
+test('runWorker stops claiming jobs and exits cleanly when the restart unit sends SIGTERM', async () => {
+  const spawns: number[] = [];
+  const drains: boolean[] = [];
+  let claimed = 0;
+  let stopping = false;
+  const result = await worker.runWorkerLoop({
+    createJobStore: () => ({
+      claimNext: () => (claimed === 0 ? { id: 2, kind: 'self-improve', payload: {} } : null),
+      close: () => {},
+    }) as any,
+    spawnDeployVerify: () => { spawns.push(1); return true; },
+    processJob: async () => {
+      claimed += 1;
+      return { restartRequested: true };
+    },
+    // The drain observes the stop flag and returns true once the signal lands.
+    drain: async (isStopping) => {
+      drains.push(isStopping());
+      stopping = true;
+      return true;
+    },
+    isStopping: () => stopping,
+    pollSeconds: 0.001,
+  });
+
+  // No further job is claimed after the restart request, the helper is spawned
+  // once, and the worker leaves with the default exit code so systemd's
+  // restart policy is not triggered by a fallback.
+  assert.equal(claimed, 1);
+  assert.deepEqual(spawns, [1]);
+  assert.deepEqual(drains, [false]);
+  assert.equal(result.exitCode, 0);
 });

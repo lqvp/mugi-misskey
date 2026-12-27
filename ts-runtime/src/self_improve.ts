@@ -13,8 +13,6 @@ import type { JobStore } from './store.ts';
 
 export const META_FILE = '.mugi-self-improve.json';
 
-export { deploy, pr_pipeline };
-
 export type SelfImproveMeta = {
   title: string;
   commit_message: string;
@@ -257,17 +255,15 @@ type PipelineResult = { merged: boolean; restartRequested: boolean; failed: bool
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function defaultDeployDeps(): DeployDeps {
-  return {
+// Deploy functions and the reviewer DSH come from their modules directly; the
+// `deploy`/`runReview` options exist only so tests can inject fakes.
+function resolveDeployDeps(deps?: DeployDeps): DeployDeps {
+  return deps ?? {
     prepareDeploy: deploy.prepareDeploy,
     writePending: deploy.writePending,
     appendReport: deploy.appendReport,
     readPending: deploy.readPending,
   };
-}
-
-function defaultReviewRunner(prompt: string, options: any): Promise<any> {
-  return dsh_runner.runAgent(prompt, options);
 }
 
 function appendSection(reportPath: string | null, deps: DeployDeps, title: string, lines: string[]): void {
@@ -356,6 +352,9 @@ async function runPipeline(opts: {
   jobId: number;
   workspace: string;
   reportPath: string | null;
+  // Path stored in the pending state. It equals `reportPath` when the worker
+  // wrote a report, and the default report location otherwise.
+  deployReportPath: string;
   runner: CommandRunner;
   runReview: ReviewRunner;
   deployDeps: DeployDeps;
@@ -502,9 +501,13 @@ async function runPipeline(opts: {
     `- pr: ${merged.url}`,
     `- merge commit: ${mergeCommit}`,
   ]);
-  if (!mergeCommit || !reportPath) {
+  if (!mergeCommit) {
     return { merged: true, restartRequested: false, failed: true, error: 'merge did not produce a merge commit' };
   }
+  // The report is advisory: a missing path must not block the deploy. The
+  // pending state still needs a path the deploy-verify unit can append to, so
+  // the caller supplies the fallback report location.
+  const deployReportPath = opts.deployReportPath;
 
   const deleteError = deleteRemoteBranch(finalPr.headRefName, runner);
   if (deleteError) {
@@ -516,7 +519,7 @@ async function runPipeline(opts: {
 
   let prepared: { backupDir: string; previousCommit: string };
   try {
-    prepared = deployDeps.prepareDeploy({ jobId: opts.jobId, reportPath, mergeCommit });
+    prepared = deployDeps.prepareDeploy({ jobId: opts.jobId, reportPath: deployReportPath, mergeCommit });
   } catch (error: any) {
     appendSection(reportPath, deployDeps, 'Deploy preparation failed', [
       `- merge commit: ${mergeCommit}`,
@@ -526,7 +529,7 @@ async function runPipeline(opts: {
   }
   deployDeps.writePending({
     jobId: opts.jobId,
-    reportPath,
+    reportPath: deployReportPath,
     backupDir: prepared.backupDir,
     previousCommit: prepared.previousCommit,
     mergeCommit,
@@ -551,13 +554,17 @@ async function runPipeline(opts: {
  */
 export async function finalizeSelfImprove(opts: FinalizeOptions): Promise<FinalizeOutcome> {
   const runner = opts.runner ?? runCommand;
-  const deployDeps = opts.deploy ?? defaultDeployDeps();
+  const deployDeps = resolveDeployDeps(opts.deploy);
   const autoMerge = opts.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE;
   const repo = opts.repo ?? config.SELF_IMPROVE_REPO;
   const workspace: string = opts.context?.workspace ?? config.SELF_IMPROVE_WORKSPACE;
   const branch: string = opts.context?.branch ?? '';
   const reportPath = opts.reportPath ?? null;
   const jobId = opts.job?.id ?? 0;
+  const deployReportPath = reportPath ?? path.join(config.REPORT_DIR, `self-improve-${jobId}.md`);
+  if (!reportPath) {
+    console.error(`self-improve report was not written for job ${jobId}; deploy verification will write to ${deployReportPath}`);
+  }
 
   const changed = listChangedFiles(workspace, runner);
   if (changed.length === 0) {
@@ -611,8 +618,9 @@ export async function finalizeSelfImprove(opts: FinalizeOptions): Promise<Finali
     jobId,
     workspace,
     reportPath,
+    deployReportPath,
     runner,
-    runReview: opts.runReview ?? defaultReviewRunner,
+    runReview: opts.runReview ?? dsh_runner.runAgent,
     deployDeps,
     sleep: opts.sleep ?? defaultSleep,
     autoMerge,
@@ -643,6 +651,7 @@ export async function processFinishJob(
     ? path.join(config.REPORT_DIR, `${job?.kind || 'self-improve-finish'}-${job?.id ?? 0}.md`)
     : deps.reportPath;
   const repo = deps.repo ?? config.SELF_IMPROVE_REPO;
+  const deployReportPath = reportPath ?? path.join(config.REPORT_DIR, `${job?.kind || 'self-improve-finish'}-${job?.id ?? 0}.md`);
 
   const pr = getPullRequest(repo, prNumber, runner);
   const prErrors = pr_pipeline.validatePrInfo(pr, { baseBranch: 'main' })
@@ -665,9 +674,10 @@ export async function processFinishJob(
     jobId: job?.id ?? 0,
     workspace,
     reportPath,
+    deployReportPath,
     runner,
-    runReview: deps.runReview ?? defaultReviewRunner,
-    deployDeps: deps.deploy ?? defaultDeployDeps(),
+    runReview: deps.runReview ?? dsh_runner.runAgent,
+    deployDeps: resolveDeployDeps(deps.deploy),
     sleep: deps.sleep ?? defaultSleep,
     autoMerge: deps.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE,
     requiredChecks: deps.requiredChecks ?? config.SELF_IMPROVE_REQUIRED_CHECKS,

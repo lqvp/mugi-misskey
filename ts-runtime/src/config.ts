@@ -123,6 +123,9 @@ export const SELF_IMPROVE_PROTECTED_PATTERNS = envList('MUGI_SELF_IMPROVE_PROTEC
   'runtime/systemd/**',
   'ts-runtime/src/self_improve*',
   'ts-runtime/src/deploy*',
+  // The reviewer overlay decides which plugins mount for the review DSH, so a
+  // self-improve PR must not be able to weaken reviewer isolation.
+  'ts-runtime/dsh/**',
   'plugin/tool_cards_manifest.json',
 ]);
 export const SELF_IMPROVE_SECRET_PATTERNS = envList('MUGI_SELF_IMPROVE_SECRET_PATTERNS', [
@@ -160,11 +163,6 @@ export const DEPLOY_RUNTIME_DIR = process.env.MUGI_DEPLOY_RUNTIME_DIR || RUNTIME
 // `mugi-dsh-web.service` is deliberately absent: it is never restarted automatically.
 export const DEPLOY_SERVICES = envList('MUGI_DEPLOY_SERVICES', ['mugi-receiver.service', 'mugi-worker.service']);
 export const HEALTH_URL = process.env.MUGI_HEALTH_URL || `http://${RECEIVER_HOST}:${RECEIVER_PORT}/health`;
-
-// Parent directory for the per-invocation empty `GH_CONFIG_DIR`. The runner
-// creates a fresh `mkdtemp` under `CACHE_DIR` for every isolated agent; this
-// constant only exists so callers and operators can point it elsewhere.
-export const GH_EMPTY_CONFIG_DIR = process.env.MUGI_GH_EMPTY_DIR || CACHE_DIR;
 
 export function ensureStateDirs(): void {
   for (const dir of [STATE_DIR, CACHE_DIR, LOG_DIR, REPORT_DIR]) {

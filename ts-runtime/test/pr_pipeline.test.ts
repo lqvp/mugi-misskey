@@ -532,6 +532,37 @@ test('mergePullRequest throws MergeNotCompletedError when merge exits 0 but stat
   );
 });
 
+test('mergePullRequest throws MergeNotCompletedError when the PR is MERGED without a merge commit', () => {
+  let viewCount = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      viewCount += 1;
+      const json = JSON.stringify({
+        number: 63,
+        url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+        title: 'feat(runtime): demo',
+        body: 'body',
+        headRefName: 'chore/self-improve-20261227-12',
+        headRefOid: 'abc123',
+        baseRefName: 'main',
+        baseRefOid: 'def456',
+        state: viewCount === 1 ? 'OPEN' : 'MERGED',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        isDraft: false,
+        files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+        mergeCommit: null,
+      });
+      return { status: 0, stdout: json, stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    (error: any) => error instanceof MergeNotCompletedError && /merge commit/i.test(error.message),
+  );
+});
+
 test('mergePullRequest throws when post-view head changed', () => {
   let viewCount = 0;
   const { runner } = fakeRunner((cmd, args) => {
