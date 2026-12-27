@@ -199,6 +199,9 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 | `MUGI_SELF_IMPROVE_PROTECTED_PATTERNS` | 保護パスの一覧 | 保護パスの glob をカンマ区切りで上書き |
 | `MUGI_SELF_IMPROVE_SECRET_PATTERNS` | 秘密情報パスの一覧 | 秘密情報パスの glob をカンマ区切りで上書き |
 | `MUGI_SELF_IMPROVE_REVIEW_PATCH` | `ts-runtime/dsh/self-improve-review.patch.yml` | レビュー用オーバーレイのパス |
+| `MUGI_SELF_IMPROVE_REVIEW_PROVIDER` | 未設定 | レビュー DSH の provider 上書き（空ならプロファイル既定） |
+| `MUGI_SELF_IMPROVE_REVIEW_MODEL` | 未設定 | レビュー DSH の model 上書き（provider と両方設定したときだけ有効） |
+| `MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT` | 未設定 | レビュー DSH の reasoningEffort 上書き |
 | `MUGI_DEPLOY_BACKUP_DIR` | `~/.local/state/mugi/deploy-backups` | デプロイ前バックアップの保存先 |
 | `MUGI_DEPLOY_PENDING_PATH` | `~/.local/state/mugi/deploy_pending.json` | デプロイ保留状態のパス |
 | `MUGI_DEPLOY_SERVICES` | `mugi-receiver.service,mugi-worker.service` | 再起動するサービス |

@@ -488,6 +488,53 @@ test('finalizeSelfImprove merges, prepares deploy, writes pending state and requ
   db.close();
 });
 
+test('finalizeSelfImprove applies a configured reviewer model overlay and removes it after review', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-review-model');
+  const [jobId] = db.enqueue('self-improve', 'finalize-review-model', {});
+  const { runner } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const seenPatches: string[] = [];
+  process.env.MUGI_SELF_IMPROVE_REVIEW_PROVIDER = 'sarashina';
+  process.env.MUGI_SELF_IMPROVE_REVIEW_MODEL = 'sarashina3.2-mini-thinking';
+  process.env.MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT = 'medium';
+  try {
+    const outcome = await self_improve.finalizeSelfImprove({
+      job: { id: jobId, kind: 'self-improve', payload: {} },
+      result: { text: 'agent report' },
+      context: { workspace, branch: 'chore/self-improve-20261227-12' },
+      reportPath: path.join(root, 'reports/review-model.md'),
+      jobStore: db,
+      runner,
+      runReview: async (prompt: string, options: any) => {
+        assert.equal(options.patches.length, 2);
+        assert.equal(options.patches[0], config.SELF_IMPROVE_REVIEW_PATCH);
+        seenPatches.push(options.patches[1]);
+        const content = fs.readFileSync(options.patches[1], 'utf8');
+        assert.match(content, /provider: "sarashina"/);
+        assert.match(content, /model: "sarashina3\.2-mini-thinking"/);
+        assert.match(content, /reasoningEffort: "medium"/);
+        return {
+          dry_run: false,
+          session_id: 'review-session',
+          text: '{"verdict":"approve","summary":"ok","findings":[]}',
+          duration_ms: 1,
+          prompt_chars: prompt.length,
+        };
+      },
+      deploy: fakeDeploy([]),
+    });
+    assert.equal(outcome.status, 'done');
+    assert.equal(outcome.restartRequested, true);
+    assert.equal(seenPatches.length, 1);
+    assert.equal(fs.existsSync(seenPatches[0]), false);
+  } finally {
+    delete process.env.MUGI_SELF_IMPROVE_REVIEW_PROVIDER;
+    delete process.env.MUGI_SELF_IMPROVE_REVIEW_MODEL;
+    delete process.env.MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT;
+    db.close();
+  }
+});
+
 test('finalizeSelfImprove leaves the PR open when the review rejects', async () => {
   const workspace = workspaceWithMeta(validMeta());
   const db = newStore('finalize-reject');

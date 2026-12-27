@@ -13,6 +13,31 @@ import type { JobStore } from './store.ts';
 
 export const META_FILE = '.mugi-self-improve.json';
 
+export function reviewModelPatchContent(provider: string, model: string, reasoningEffort = ''): string {
+  const lines = [
+    '- id: agent-default-model',
+    '  config:',
+    `    provider: ${JSON.stringify(provider)}`,
+    `    model: ${JSON.stringify(model)}`,
+  ];
+  if (reasoningEffort) lines.push(`    reasoningEffort: ${JSON.stringify(reasoningEffort)}`);
+  return `${lines.join('\n')}\n`;
+}
+
+function createReviewModelPatch(): string | null {
+  const provider = process.env.MUGI_SELF_IMPROVE_REVIEW_PROVIDER || '';
+  const model = process.env.MUGI_SELF_IMPROVE_REVIEW_MODEL || '';
+  if (!provider || !model) return null;
+  config.ensureStateDirs();
+  const file = path.join(
+    config.CACHE_DIR,
+    `review-model-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.yml`,
+  );
+  const effort = process.env.MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT || '';
+  fs.writeFileSync(file, reviewModelPatchContent(provider, model, effort), { mode: 0o600 });
+  return file;
+}
+
 export type SelfImproveMeta = {
   title: string;
   commit_message: string;
@@ -484,7 +509,12 @@ async function runPipeline(opts: {
   }
 
   let reviewText = '';
+  let modelPatch: string | null = null;
   try {
+    modelPatch = createReviewModelPatch();
+    const patches = modelPatch
+      ? [config.SELF_IMPROVE_REVIEW_PATCH, modelPatch]
+      : [config.SELF_IMPROVE_REVIEW_PATCH];
     const reviewResult = await runReview(reviewPrompt, {
       jobId: null,
       dryRun: false,
@@ -495,7 +525,7 @@ async function runPipeline(opts: {
       fresh: true,
       timeout: config.SELF_IMPROVE_REVIEW_TIMEOUT_SECONDS,
       permissionMode: 'read-only',
-      patches: [config.SELF_IMPROVE_REVIEW_PATCH],
+      patches,
       isolatedGithub: true,
     });
     reviewText = String(reviewResult?.text ?? '');
@@ -505,6 +535,10 @@ async function runPipeline(opts: {
       '- PR left open for owner review',
     ]);
     return { merged: false, restartRequested: false, failed: false, error: `review failed: ${error?.message ?? error}` };
+  } finally {
+    if (modelPatch) {
+      try { fs.rmSync(modelPatch, { force: true }); } catch { /* advisory */ }
+    }
   }
 
   const verdict = pr_pipeline.parseReviewVerdict(reviewText);
