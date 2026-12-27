@@ -70,6 +70,18 @@ class PromptTests(unittest.TestCase):
             self.assertIn("`rustxng_search` and `rustxng_status` query RustXNG directly", prompt)
             self.assertIn("not RustXNG alone", prompt)
 
+    def test_prompts_require_fresh_search_and_source_urls(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-24T12:00:00+09:00",
+            )
+            self.assertIn("verify it with a fresh search first", prompt)
+            self.assertIn("include the source URLs you actually opened in the reply", prompt)
+            self.assertIn("do not answer from memory alone", prompt)
+            self.assertIn("pass those URLs to the reply model so it keeps them", prompt)
+
     def test_webhook_prompt_replaces_ack_with_content_reaction(self):
         prompt = prompts.build(
             "webhook",
