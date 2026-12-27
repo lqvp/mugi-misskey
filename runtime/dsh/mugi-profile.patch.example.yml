@@ -235,6 +235,28 @@
               medium: medium
               high: high
 - insert:
+    - id: llm-pi-ai-tokenharbor
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: tokenharbor
+        displayName: TokenHarbor
+        apiKeyEnv: TOKENHARBOR_API_KEY
+        api: openai-completions
+        baseURL: https://tokenharbor.ai/v1
+        models:
+          - id: deepseek-v4.1-flash-1214
+            name: deepseek-v4.1-flash-1214
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+- insert:
     - id: llm-pi-ai-fireworks-glm
       name: '@deepseek-ai/dsh-llm-pi-ai/provider'
       config:

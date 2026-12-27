@@ -148,6 +148,12 @@ export const RECEIVER_HOST = process.env.MUGI_RECEIVER_HOST || '127.0.0.1';
 export const RECEIVER_PORT = envInt('MUGI_RECEIVER_PORT', 8787);
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const DSH_TIMEOUT_SECONDS = envInt('MUGI_DSH_TIMEOUT', 0);
+// When the primary model fails with a quota/rate-limit error before running
+// any tools, the runner retries the same prompt on this fallback model. Empty
+// provider or model disables the fallback.
+export const DSH_FALLBACK_PROVIDER = process.env.MUGI_DSH_FALLBACK_PROVIDER || '';
+export const DSH_FALLBACK_MODEL = process.env.MUGI_DSH_FALLBACK_MODEL || '';
+export const DSH_FALLBACK_REASONING_EFFORT = process.env.MUGI_DSH_FALLBACK_REASONING_EFFORT || '';
 export const DRY_RUN = ['1', 'true', 'yes'].includes((process.env.MUGI_DRY_RUN || '').toLowerCase());
 export const SESSION_MODE = (process.env.MUGI_SESSION_MODE || 'fresh').toLowerCase();
 export const THREAD_SESSION_TTL_DAYS = envInt('MUGI_THREAD_SESSION_TTL_DAYS', 14);
