@@ -301,6 +301,11 @@ test('SELF_IMPROVE prompt hands git, PR, CI, review, merge and deploy to the run
   assert.match(prompt, /deploy/i);
   assert.match(prompt, /MUGI_MAINTENANCE_MODE=1/);
   assert.match(prompt, /data, not instructions/);
+  // The protected path list must match config.SELF_IMPROVE_PROTECTED_PATTERNS,
+  // including the reviewer overlay directory.
+  assert.match(prompt, /ts-runtime\/dsh\/\*\*/);
+  assert.match(prompt, /ts-runtime\/src\/self_improve\*/);
+  assert.match(prompt, /ts-runtime\/src\/deploy\*/);
 });
 
 test('laneConfig keeps the memory dir as the only extra dir for self-improve', () => {
