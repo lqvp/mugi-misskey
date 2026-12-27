@@ -118,6 +118,8 @@ function fakeRunner(opts: {
     if (cmd === 'git') {
       const sub = args[2];
       if (sub === 'status') {
+        // The memory repository is clean in the fake unless a test says otherwise.
+        if (args[1] === config.MEMORY_DIR) return ok('');
         return ok(changed.map((file) => ` M ${file}`).join('\n') + (changed.length ? '\n' : ''));
       }
       if (sub === 'diff') return ok(opts.reviewDiff ?? 'diff --git a/docs/x.md b/docs/x.md\n+hello\n');
@@ -196,6 +198,10 @@ function fakeDeploy(recorded: any[] = []) {
       return JSON.parse(fs.readFileSync(target, 'utf8'));
     },
   };
+}
+
+function ensureMemoryDir(): void {
+  fs.mkdirSync(config.MEMORY_DIR, { recursive: true });
 }
 
 function workspaceWithMeta(meta: any | null): string {
@@ -617,7 +623,8 @@ test('finalizeSelfImprove does not create a PR when the final PR fails validatio
     runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
     deploy: fakeDeploy(deployCalls),
   });
-  assert.equal(outcome.status, 'failed');
+  // A PR left open for the owner is a completed job with a report reason.
+  assert.equal(outcome.status, 'done');
   assert.match(outcome.error ?? '', /base branch/);
   assert.equal(outcome.restartRequested, undefined);
   assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
@@ -645,10 +652,12 @@ test('finalizeSelfImprove survives a merge that does not complete and reports it
     runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
     deploy: fakeDeploy(deployCalls),
   });
-  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.status, 'done');
   assert.match(outcome.error ?? '', /merge/i);
   assert.equal(deployCalls.some((c) => c.kind === 'prepareDeploy' || c.kind === 'writePending'), false);
-  assert.match(fs.readFileSync(reportPath, 'utf8'), /not mergeable/);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /not mergeable/);
+  assert.match(report, /left open/i);
   db.close();
 });
 
@@ -780,7 +789,7 @@ test('finalizeSelfImprove reaches the real reviewer and deploy defaults when no 
   // The real reviewer ran (and failed to spawn the unconfigured DSH_BIN), so
   // the default `runReview` wiring is what executed; the failure is recorded
   // as a review failure, not a crash.
-  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.status, 'done');
   assert.match(outcome.error ?? '', /review failed/);
   assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
   assert.match(fs.readFileSync(reportPath, 'utf8'), /## Review\n\n- failed: spawn/);
@@ -888,6 +897,8 @@ test('processFinishJob rejects a payload without a PR number', async () => {
 
 test('worker self-improve preflight rebuilds the branch and snapshots main and memory', async () => {
   const job = makeJob({ id: 21 });
+  ensureMemoryDir();
+  fs.mkdirSync(config.SELF_IMPROVE_WORKSPACE, { recursive: true });
   const { runner, calls } = fakeRunner({ changedFiles: [], worktreeBranch: 'main' });
   const context = worker.selfImprovePreflight(job, { runner });
   assert.equal(context.branch, self_improve.branchNameForJob(job.id));
@@ -1075,4 +1086,417 @@ test('runWorker stops claiming jobs and exits cleanly when the restart unit send
   assert.deepEqual(spawns, [1]);
   assert.deepEqual(drains, [false]);
   assert.equal(result.exitCode, 0);
+});
+
+// --- final review fix wave: orchestration ---
+
+test('finalizeSelfImprove reports a review-diff failure as a review failure without merging', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-diff-fail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-diff-fail', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    failOn: (cmd, args) => {
+      if (cmd === 'gh' && args[1] === 'diff') return { status: 1, stdout: '', stderr: 'gh diff failed' };
+      if (cmd === 'git' && args[2] === 'diff') return { status: 1, stdout: '', stderr: 'git diff failed' };
+      return null;
+    },
+  });
+  const reportPath = path.join(root, 'reports/diff-fail.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /## Review/);
+  assert.match(report, /failed/);
+  assert.match(report, /diff/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when review checkout fails', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-checkout-fail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-checkout-fail', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    failOn: (cmd, args) => (cmd === 'git' && args.includes('--detach') ? { status: 1, stdout: '', stderr: 'checkout denied' } : null),
+  });
+  const reportPath = path.join(root, 'reports/checkout-fail.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /checkout/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when review execution fails', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-review-fail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-review-fail', {});
+  const { runner, calls } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const reportPath = path.join(root, 'reports/review-fail.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: async () => { throw new Error('review DSH timed out'); },
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /review DSH timed out/);
+  assert.match(report, /left open/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when CI checks fail', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-ci-fail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-ci-fail', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    failOn: (cmd, args) => (cmd === 'gh' && args[1] === 'checks'
+      ? { status: 1, stdout: JSON.stringify(config.SELF_IMPROVE_REQUIRED_CHECKS.map((name) => ({ name, state: 'FAILURE', bucket: 'fail' }))), stderr: '' }
+      : null),
+  });
+  const reportPath = path.join(root, 'reports/ci-fail.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /CI checks/);
+  assert.match(report, /left open/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when the head or base changes', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-stale');
+  const [jobId] = db.enqueue('self-improve', 'finalize-stale', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    prSequence: [makePr(), makePr({ headRefOid: 'moved999' })],
+  });
+  const reportPath = path.join(root, 'reports/stale.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /head changed/i);
+  assert.match(report, /left open/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when the merge is not completed', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-merge-not-completed');
+  const [jobId] = db.enqueue('self-improve', 'finalize-merge-not-completed', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    failOn: (cmd, args) => (cmd === 'gh' && args[1] === 'merge' ? { status: 1, stdout: '', stderr: 'not mergeable' } : null),
+  });
+  const reportPath = path.join(root, 'reports/merge-not-completed.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), true);
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /not mergeable/);
+  assert.match(report, /left open/i);
+  db.close();
+});
+
+test('finalizeSelfImprove leaves the PR open and done when the final PR guardrails fail', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-final-guardrail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-final-guardrail', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    prSequence: [makePr(), makePr({ baseRefName: 'develop' })],
+  });
+  const reportPath = path.join(root, 'reports/final-guardrail.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /base branch/);
+  db.close();
+});
+
+test('finalizeSelfImprove fails (unexpected error) when commit/push fails', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-push-fail');
+  const [jobId] = db.enqueue('self-improve', 'finalize-push-fail', {});
+  const { runner } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    failOn: (cmd, args) => (cmd === 'git' && args.includes('push') ? { status: 1, stdout: '', stderr: 'push rejected' } : null),
+  });
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath: path.join(root, 'reports/push-fail.md'),
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /push rejected/);
+  db.close();
+});
+
+test('finalizeSelfImprove never posts raw unparsable reviewer text to the PR', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-unparsable-raw');
+  const [jobId] = db.enqueue('self-improve', 'finalize-unparsable-raw', {});
+  const { runner, calls } = fakeRunner({ changedFiles: ['docs/x.md'] });
+  const reportPath = path.join(root, 'reports/unparsable-raw.md');
+  const rawText = 'SECRET_RAW_REVIEWER_OUTPUT should never be posted';
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent(rawText),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  const comment = calls.find((c) => c.cmd === 'gh' && c.args[1] === 'comment');
+  assert.ok(comment);
+  assert.equal(String(comment!.opts?.input ?? '').includes('SECRET_RAW_REVIEWER_OUTPUT'), false);
+  assert.match(String(comment!.opts?.input ?? ''), /unparsable/i);
+  db.close();
+});
+
+test('finalizeSelfImprove validates changed files on the PR before waiting for CI', async () => {
+  const workspace = workspaceWithMeta(validMeta());
+  const db = newStore('finalize-guardrail-early');
+  const [jobId] = db.enqueue('self-improve', 'finalize-guardrail-early', {});
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    metaPr: makePr({ files: [{ path: '.github/workflows/ci.yml', additions: 1, deletions: 0 }] }),
+  });
+  const reportPath = path.join(root, 'reports/guardrail-early.md');
+  const outcome = await self_improve.finalizeSelfImprove({
+    job: { id: jobId, kind: 'self-improve', payload: {} },
+    result: { text: 'agent report' },
+    context: { workspace, branch: 'chore/self-improve-20261227-12' },
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy([]),
+  });
+  assert.equal(outcome.status, 'done');
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'checks'), false);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /protected/);
+  db.close();
+});
+
+test('processFinishJob leaves the PR open and done when CI fails instead of throwing', async () => {
+  const workspace = path.join(root, 'worktrees/mugi-misskey-self-improve');
+  fs.mkdirSync(workspace, { recursive: true });
+  const db = newStore('finish-ci-fail');
+  const [jobId] = db.enqueue('self-improve-finish', 'self-improve-finish:71', { pr: 71 });
+  const claimed = db.claimNext()!;
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    metaPr: makePr({ number: 71, headRefName: 'chore/self-improve', headRefOid: 'legacy71' }),
+    failOn: (cmd, args) => (cmd === 'gh' && args[1] === 'checks'
+      ? { status: 1, stdout: JSON.stringify(config.SELF_IMPROVE_REQUIRED_CHECKS.map((name) => ({ name, state: 'FAILURE', bucket: 'fail' }))), stderr: '' }
+      : null),
+  });
+  const reportPath = path.join(root, 'reports/finish-ci-fail.md');
+  const outcome = await self_improve.processFinishJob(
+    { ...claimed, id: jobId },
+    db,
+    {
+      runner,
+      workspace,
+      runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+      deploy: fakeDeploy([]),
+      reportPath,
+    },
+  );
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /CI checks/);
+  db.close();
+});
+
+test('processFinishJob rejects a PR that is not mergeable when the head is pinned (owner outcome)', async () => {
+  const workspace = path.join(root, 'worktrees/mugi-misskey-self-improve');
+  fs.mkdirSync(workspace, { recursive: true });
+  const db = newStore('finish-stale');
+  const [jobId] = db.enqueue('self-improve-finish', 'self-improve-finish:72', { pr: 72 });
+  const claimed = db.claimNext()!;
+  const { runner, calls } = fakeRunner({
+    changedFiles: ['docs/x.md'],
+    metaPr: makePr({ number: 72, headRefName: 'chore/self-improve', headRefOid: 'legacy72' }),
+    failOn: (cmd, args) => (cmd === 'gh' && args[1] === 'checks'
+      ? { status: 1, stdout: JSON.stringify(config.SELF_IMPROVE_REQUIRED_CHECKS.map((name) => ({ name, state: 'FAILURE', bucket: 'fail' }))), stderr: '' }
+      : null),
+  });
+  const outcome = await self_improve.processFinishJob(
+    { ...claimed, id: jobId },
+    db,
+    {
+      runner,
+      workspace,
+      runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+      deploy: fakeDeploy([]),
+      reportPath: path.join(root, 'reports/finish-stale.md'),
+    },
+  );
+  assert.equal(outcome.restartRequested, undefined);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  db.close();
+});
+
+// --- final review fix wave: finish-pr retry, memory guard, gh dir cleanup ---
+
+test('enqueueSelfImproveFinish can be re-run after the previous job is done or failed', () => {
+  fs.rmSync(config.DB_PATH, { force: true });
+  const db = new store.JobStore(config.DB_PATH);
+  const activeJobs = () => db.listJobs().filter((job) => job.kind === 'self-improve-finish' && job.payload.pr === 80 && (job.status === 'queued' || job.status === 'running'));
+  try {
+    const [id] = db.enqueue('self-improve-finish', 'self-improve-finish:80', { pr: 80 });
+    db.markDone(id!);
+    // The previous job is finished: a new run for the same PR is allowed.
+    assert.equal(scheduler.enqueueSelfImproveFinish(80), 'queued');
+    // A queued/running duplicate is still rejected while active.
+    assert.equal(scheduler.enqueueSelfImproveFinish(80), 'duplicate');
+    assert.equal(activeJobs().length, 1);
+    const second = activeJobs()[0];
+    db.claimNext();
+    db.markFailed(second.id, 'boom');
+    assert.equal(scheduler.enqueueSelfImproveFinish(80), 'queued');
+    assert.equal(activeJobs().length, 1);
+    const third = activeJobs()[0];
+    db.claimNext();
+    db.markDone(third.id);
+    assert.equal(scheduler.enqueueSelfImproveFinish(80), 'queued');
+    assert.equal(activeJobs().length, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('mainSelfImproveFinish reports the queue outcome', () => {
+  fs.rmSync(config.DB_PATH, { force: true });
+  const logs: string[] = [];
+  const original = console.log;
+  console.log = (...args: any[]) => { logs.push(args.join(' ')); };
+  try {
+    scheduler.mainSelfImproveFinish(81);
+    scheduler.mainSelfImproveFinish(81);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(logs.some((line) => /queued/.test(line) && /81/.test(line)), true);
+  assert.equal(logs.some((line) => /duplicate/.test(line) && /81/.test(line)), true);
+});
+
+test('self-improve preflight requires a clean memory repository', () => {
+  const job = makeJob({ id: 31 });
+  ensureMemoryDir();
+  fs.mkdirSync(config.SELF_IMPROVE_WORKSPACE, { recursive: true });
+  const { runner } = fakeRunner({ changedFiles: [] });
+  // The memory repo reports dirty status.
+  const dirtyRunner: CommandRunner = (cmd, args, opts) => {
+    if (cmd === 'git' && args[1] === config.MEMORY_DIR && args[2] === 'status') {
+      return ok(' M MEMORY.md\n');
+    }
+    return runner(cmd, args, opts);
+  };
+  assert.throws(
+    () => worker.selfImprovePreflight(job, { runner: dirtyRunner }),
+    /memory.*not clean|memory.*dirty/i,
+  );
+});
+
+test('self-improve postflight reverts memory changes before reporting the guard failure', () => {
+  const job = makeJob({ id: 32 });
+  ensureMemoryDir();
+  const context = {
+    workspace: config.SELF_IMPROVE_WORKSPACE,
+    branch: 'chore/self-improve-20261227-32',
+    head: 'basehead',
+    memorySnapshot: 'memo-before',
+    mainSnapshot: { head: 'basehead', branch: 'main', mainRef: 'mainref' },
+  };
+  const { runner, calls } = fakeRunner({ changedFiles: [], worktreeBranch: 'chore/self-improve-20261227-32' });
+  const error = worker.maintenancePostflight(job, context, { runner, memorySnapshot: () => 'memo-after' });
+  assert.match(error ?? '', /memory/i);
+  // The memory tree is restored: clean and reset to the committed state.
+  const memoryCalls = calls.filter((c) => c.cmd === 'git' && c.args[1] === config.MEMORY_DIR);
+  assert.ok(memoryCalls.some((c) => c.args.includes('checkout')));
+  assert.ok(memoryCalls.some((c) => c.args.includes('clean')));
 });

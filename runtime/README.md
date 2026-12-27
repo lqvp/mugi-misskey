@@ -161,7 +161,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 - ワークツリーは `git worktree` で作り、ブランチは `chore/self-improve` と `chore/memory-organize` を使います。会話レーンの `mugi-memory` main は触りません。
 
   ```sh
-  git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+  git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
   git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout init --no-cone
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout set '/*' '!private/'
@@ -293,7 +293,7 @@ cd ~/mugi/runtime
 python3 -m unittest discover -s tests
 
 # 初回のみ（メンテナンスレーン用の worktree）
-git -C ~/mugi/mugi-misskey worktree add -b chore/self-improve ~/mugi/worktrees/mugi-misskey-self-improve main
+git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
 git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
 
 mkdir -p ~/.config/systemd/user

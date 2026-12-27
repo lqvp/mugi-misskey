@@ -150,7 +150,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 - ワークツリーは `git worktree` で作ります。`self-improve` の実行ブランチは毎回 `chore/self-improve-YYYYMMDD-<jobId>`（JST の日付とジョブ ID）で、preflight が `origin/main` から作り直します。`memory-organize` のブランチは `chore/memory-organize` です。会話レーンの `mugi-memory` main は触りません。
 
   ```sh
-  git -C ~/mugi/mugi-misskey worktree add ~/mugi/worktrees/mugi-misskey-self-improve main
+  git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
   git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout init --no-cone
   git -C ~/mugi/worktrees/mugi-memory-organize sparse-checkout set '/*' '!private/'
@@ -170,15 +170,17 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 - worker は `git fetch origin main` のあと、専用 worktree を `git reset --hard origin/main` と `git clean -fd` で清掃し、`chore/self-improve-YYYYMMDD-<jobId>` を `origin/main` から作ります。清掃対象は専用 worktree だけで、メインの作業ツリーや `mugi-memory` には触れません。リモートに同名ブランチがある場合は停止してジョブを失敗にします。旧 `chore/self-improve` ブランチは下の `finish-pr` で手動仕上げするときだけ受け付けます。
 - postflight ではメインリポジトリの `HEAD`・チェックアウト中のブランチ・`refs/heads/main` と `mugi-memory` の状態が実行中に変わっていないことを確認し、変わっていればジョブを失敗にします。
 - worker は `.mugi-self-improve.json` を検証して削除し、`git add -A` と `git commit -F` でコミットし、`git push -u origin <branch>` と `gh pr create --base main --head <branch>` で PR を作ります。ファイルが無い・JSON が不正・必須項目が空・`title` が Conventional Commit でない・`title` が `commit_message` の 1 行目と違う場合は PR を作らずジョブを失敗にします。
-- ガードレールは保護パス（`.github/**`、`scheduler-plugin/**`、`runtime/systemd/**`、`ts-runtime/src/self_improve*`、`ts-runtime/src/deploy*`、`ts-runtime/dsh/**`、`plugin/tool_cards_manifest.json`）、秘密情報パス（`private/**`、`.env*`、`*.pem`、`*.key`、`credentials*`）、変更ファイル数（既定 20）、変更行数（追加 + 削除、既定 600）を確認します。PR 作成前のローカル検査と、作成後の PR に対する正式な検査の両方を通します。満たさなければマージせず、ジョブを失敗にします。
+- ガードレールは保護パス（`.github/**`、`scheduler-plugin/**`、`runtime/systemd/**`、`ts-runtime/src/self_improve*`、`ts-runtime/src/deploy*`、`ts-runtime/dsh/**`、`plugin/tool_cards_manifest.json`）、秘密情報パス（`private/**`、`.env*`、`*.pem`、`*.key`、`credentials*`）、変更ファイル数（既定 20）、変更行数（追加 + 削除、既定 600）を確認します。PR 作成前のローカル検査、PR 作成直後の変更ファイル検査（CI 待機の前）、CI 待機後の PR 全体の正式な検査の 3 回を通します。満たさなければマージせず、PR を open のままオーナー確認に残し、ジョブは done にします（レポートに理由を残します）。
 - CI 待機では必須チェック `test`、`runtime-ts`、`secrets` を `MUGI_SELF_IMPROVE_CI_POLL`（既定 15 秒）でポーリングし、すべて成功するまで待ちます。失敗・キャンセル・タイムアウト（既定 900 秒）ならマージしません。必須でない外部チェックの失敗はマージ条件にせず、結果をレポートに記録します。待機中に PR の `headRefOid` や `baseRefOid` が変わったら中断します。
-- 独立レビューでは新しいセッションの DSH を `--permission-mode read-only --approval-policy never --patch ts-runtime/dsh/self-improve-review.patch.yml` で起動し、worktree を PR の head に固定してから、PR の URL・タイトル・本文・差分・変更ファイル・CI 結果・ガードレール結果を渡します。レビュー用オーバーレイは shell・web・browser・検索・mugi・PowerContext・subagent・workflow・skill・plugin-manager・jobs・schedule を無効化し、ファイル読み取りと検索だけを残します。レビュー用 DSH にも GitHub / SSH の認証情報を渡しません。判定は厳密な JSON（`verdict`: `approve` / `reject`、`summary`、`findings`）で、パースできない場合や `approve` 以外、ブロッキング指摘がある場合はマージしません（fail closed）。判定は PR のコメントとして記録します（PR 作成者と同じアカウントのため GitHub の approve レビューは使わない）。
-- マージ直前に PR の `headRefOid` と `baseRefOid` を再取得して記録した値から変わっていないことを確認し、`gh pr merge --merge` でマージします。マージ後に state が `MERGED` であることと merge commit があることを確認し、リモートの作業ブランチを best-effort で削除します（失敗してもジョブは継続）。
+- 独立レビューでは新しいセッションの DSH を `--permission-mode read-only --approval-policy never --patch ts-runtime/dsh/self-improve-review.patch.yml` で起動し、worktree を PR の head に固定してから、PR の URL・タイトル・本文・差分・変更ファイル・CI 結果・ガードレール結果を渡します。レビュー用オーバーレイは shell・web・browser・ファイル読み取り・検索・mugi・PowerContext・subagent・workflow・skill・plugin-manager・jobs・schedule を無効化します（差分はプロンプトに含まれるためファイル読み取りは不要です）。レビュー用 DSH には GitHub / SSH の認証情報を渡さず、`MISSKEY_TOKEN` や `MUGI_*` の秘密情報系環境変数も除去します（モデル API キーは残します）。判定は厳密な JSON（`verdict`: `approve` / `reject`、`summary`、`findings`）で、パースできない場合や `approve` 以外、ブロッキング指摘がある場合はマージしません（fail closed）。判定は PR のコメントとして記録します（PR 作成者と同じアカウントのため GitHub の approve レビューは使わない）。パースできない場合は生のレビュー出力を投稿せず、generic な「unparsable; not merged」の通知だけを PR にコメントし、PR を open のままジョブは done にします。
+- マージ直前に PR の `headRefOid` と `baseRefOid` を再取得して記録した値から変わっていないことを確認し、`gh pr merge --merge --match-head-commit <head>` でマージします。`--match-head-commit` により、確認とマージの間に head が動いた場合は GitHub がマージを拒否します。マージコマンドが失敗しても PR を再取得して実際の状態（`MERGED` か `OPEN` か、head が一致するか、merge commit があるか）を報告し、`MERGED` の場合は「PR は open のまま」とは報告しません。マージ後に state が `MERGED` であることと merge commit があることを確認し、リモートの作業ブランチを best-effort で削除します（失敗してもジョブは継続）。
 - デプロイでは、実行ホストの `~/mugi/mugi-misskey` が clean で main にいることを確認し、`git fetch origin main` と `git merge --ff-only origin/main` を行い、merge commit が `origin/main` の祖先であることを確認します。`~/mugi/mugi-misskey`（バックアップ内では `repo`）、`~/mugi/dsh-plugin`、`~/mugi/runtime-ts`、`~/mugi/runtime` を `~/.local/state/mugi/deploy-backups/<stamp>` にバックアップし（直近 5 世代を残す）、同期マニフェスト `sync-manifest.json` を書いてから `rsync -a`（`--delete` なし）で `plugin/`、`ts-runtime/`、`runtime/` を同期します。`--delete` を使わないため、`.daily_limit_disabled` などの実行ホスト固有ファイルは消えません。
 - worker はレポートに PR・CI・レビュー・マージ・同期結果を書き、`~/.local/state/mugi/deploy_pending.json` を原子的に書いてから、ジョブを done にし、`systemd-run --user --collect --unit=mugi-deploy-verify-...` で一時ユニットを起動して新規ジョブの取得を止め draining に入ります。一時ユニットは `mugi-receiver.service` と `mugi-worker.service` を再起動し、`/health` の `ok` と `worker_alive`、両サービスの active を確認します。成功ならレポートにデプロイ成功を追記して `deploy_pending.json` を消します。失敗ならバックアップから `repo`・`plugin`・`ts-runtime`・`runtime` の 4 つを戻し（同期マニフェストに載っているファイルだけを削除対象にして、実行ホスト固有のファイルは残す）、サービスを再起動してレポートにロールバックを追記し、ジョブ行を failed に更新して `deploy_pending.json` を消します。`repo` の復元は作業ツリーのファイルを戻すだけで、git の ref・履歴（main のコミット）は戻しません。`mugi-dsh-web.service` は自動では再起動しません。
-- draining で `MUGI_SELF_IMPROVE_RESTART_TIMEOUT`（既定 60 秒）以内に SIGTERM が来なければ worker は非ゼロ終了し、systemd の `Restart=on-failure` に任せます。再起動後の worker は起動時に `deploy_pending.json` が残っていれば `deploy-verify` を 1 回再実行します。
-- 既存の `~/.local/state/mugi/reports/self-improve-<job>.md` に PR、ブランチ、コミット、ガードレール、CI、レビュー判定、マージコミット、デプロイ、ロールバックを追記します。マージ・デプロイまで完了したか、PR を open のままオーナー確認に残した場合は done、想定外のエラーやデプロイ失敗は failed です。自動化が PR を残した場合も理由をレポートに残します。
-- `node ~/mugi/runtime-ts/src/cli.ts finish-pr <number>` は既存 PR の仕上げ用で、`self-improve-finish` ジョブをキューに入れます。PR を作らず、PR の head を worktree に checkout してから同じ CI 待機・レビュー・マージ・デプロイへ進みます。旧 `chore/self-improve` ブランチもこの経路で受け付けます。同じ PR 番号のジョブは dedupe key `self-improve-finish:<number>` で 1 度だけ入ります。最初のテスト対象は PR #63 です。
+- draining で `MUGI_SELF_IMPROVE_RESTART_TIMEOUT`（既定 60 秒）以内に SIGTERM が来なければ worker は非ゼロ終了し、systemd の `Restart=on-failure` に任せます。再起動後の worker は起動時に `deploy_pending.json` が残っていれば `deploy-verify` を 1 回再実行します。一時ユニットは worker の `Environment=` を引き継がないため、`systemd-run --setenv` で `MUGI_STATE_DIR`、`MUGI_DEPLOY_*`、`MUGI_HEALTH_URL`、`MUGI_RECEIVER_HOST` / `MUGI_RECEIVER_PORT`、`MUGI_SELF_IMPROVE_HEALTH_TIMEOUT` などの非秘密の設定を明示的に渡します。
+- `deploy-verify` はサービスを再起動する前に、pending の `backupDir` が存在して読めることを確認します。存在しない・読めない場合はサービスを再起動せず、pending を残したまま失敗を返し、レポートに記録します。
+- `self-improve` の preflight は `mugi-memory` が clean であることを確認し、dirty の場合は開始しません。postflight で `mugi-memory` が変わっていた場合は、メモリツリーを `git checkout -- .` と `git clean -fd` で元に戻してからジョブを失敗にします。
+- 既存の `~/.local/state/mugi/reports/self-improve-<job>.md` に PR、ブランチ、コミット、ガードレール、CI、レビュー判定、マージコミット、デプロイ、ロールバックを追記します。マージ・デプロイまで完了した場合と、PR を open のままオーナー確認に残した場合（CI 失敗・タイムアウト、ガードレール違反、レビュー checkout / 差分取得 / 実行の失敗、レビュー reject、head / base の変動、マージ未完了）は done で、理由をレポートに残します。想定外のエラー（メタデータ不正、commit / push / PR 作成の失敗、デプロイ準備の失敗など）とデプロイ失敗だけを failed にします。
+- `node ~/mugi/runtime-ts/src/cli.ts finish-pr <number>` は既存 PR の仕上げ用で、`self-improve-finish` ジョブをキューに入れ、結果（`queued` / `duplicate`）を表示します。PR を作らず、PR の head を worktree に checkout してから同じ CI 待機・レビュー・マージ・デプロイへ進みます。旧 `chore/self-improve` ブランチもこの経路で受け付けます。同じ PR 番号のジョブは、queued / running の間だけ dedupe key `self-improve-finish:<number>` で重複を防ぎます。done / failed になった後の再実行は可能です。最初のテスト対象は PR #63 です。
 - `node ~/mugi/runtime-ts/src/cli.ts deploy-verify` は一時ユニットが実行する内部コマンドで、`deploy_pending.json` があれば再起動と health 確認を行い、失敗時はロールバックします。成功で 0、ロールバックで 1 を返し、`deploy_pending.json` が無ければ何もせず 0 で終わります。
 - 設定は次の環境変数で変えられます。
 
@@ -397,10 +399,10 @@ cd ~/mugi/runtime
 python3 -m unittest discover -s tests
 ```
 
-メンテナンスレーン用の worktree を初回だけ作ります。`self-improve` の worktree はブランチを作らず `main` で作ります（実行ブランチは preflight が `origin/main` から毎回作るため）。ブランチがすでにある場合は再実行しません。
+メンテナンスレーン用の worktree を初回だけ作ります。`self-improve` の worktree はブランチを作らず `--detach` で `origin/main` から作ります（実行ブランチは preflight が `origin/main` から毎回作るため）。git 2.98 では `main` が別の worktree でチェックアウトされていると `worktree add <path> main` は失敗するため、`--detach` を使います。ブランチがすでにある場合は再実行しません。
 
 ```sh
-git -C ~/mugi/mugi-misskey worktree add ~/mugi/worktrees/mugi-misskey-self-improve main
+git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
 git -C ~/mugi/mugi-memory worktree add -b chore/memory-organize ~/mugi/worktrees/mugi-memory-organize main
 ```
 

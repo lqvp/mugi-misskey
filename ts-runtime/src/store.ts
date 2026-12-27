@@ -109,6 +109,10 @@ export class JobStore {
     return this.jobFromRow(this.db.prepare('SELECT * FROM jobs WHERE dedupe_key = ?').get(dedupeKey));
   }
 
+  deleteJob(jobId: number): void {
+    this.db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
+  }
+
   claimFixedReply(dedupeKey: string): boolean {
     try {
       this.db.prepare('INSERT INTO fixed_replies(dedupe_key, created_at) VALUES(?, ?)').run(dedupeKey, Date.now() / 1000);

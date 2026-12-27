@@ -296,6 +296,10 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
   return lines.join('\n');
 }
 
+// Consecutive `load` failures (gh/network hiccups) tolerated before the wait
+// gives up. The wait still stops at the deadline regardless.
+const DEFAULT_MAX_CONSECUTIVE_LOAD_ERRORS = 5;
+
 export async function waitForChecks(
   load: () => { pr: PrInfo; checks: PrCheck[] },
   opts: {
@@ -305,24 +309,42 @@ export async function waitForChecks(
     timeoutSeconds: number;
     intervalSeconds: number;
     sleep: (ms: number) => Promise<void>;
+    maxConsecutiveErrors?: number;
   },
 ): Promise<{ pr: PrInfo; checks: PrCheck[] }> {
   const deadline = Date.now() + opts.timeoutSeconds * 1000;
+  const maxErrors = opts.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_LOAD_ERRORS;
+  let consecutiveErrors = 0;
+  let lastLoadError: unknown = null;
   for (;;) {
-    const state = load();
-    if (state.pr.headRefOid !== opts.expectedHead) {
-      throw new StalePrError(`PR head changed: ${state.pr.headRefOid} !== ${opts.expectedHead}`);
+    let state: { pr: PrInfo; checks: PrCheck[] } | null = null;
+    try {
+      state = load();
+      consecutiveErrors = 0;
+      lastLoadError = null;
+    } catch (error) {
+      // A transient gh/network error is retried like a pending check; only
+      // consecutive failures (or the deadline) end the wait.
+      consecutiveErrors += 1;
+      lastLoadError = error;
+      if (consecutiveErrors >= maxErrors) throw error;
     }
-    if (state.pr.baseRefOid !== opts.expectedBase) {
-      throw new StalePrError(`PR base changed: ${state.pr.baseRefOid} !== ${opts.expectedBase}`);
-    }
-    const evaluation = evaluateChecks(state.checks, opts.requiredChecks);
-    if (evaluation.status === 'pass') return state;
-    if (evaluation.status === 'fail') {
-      throw new ChecksFailedError(`required checks failed: ${evaluation.failed.join(', ')}`);
+    if (state) {
+      if (state.pr.headRefOid !== opts.expectedHead) {
+        throw new StalePrError(`PR head changed: ${state.pr.headRefOid} !== ${opts.expectedHead}`);
+      }
+      if (state.pr.baseRefOid !== opts.expectedBase) {
+        throw new StalePrError(`PR base changed: ${state.pr.baseRefOid} !== ${opts.expectedBase}`);
+      }
+      const evaluation = evaluateChecks(state.checks, opts.requiredChecks);
+      if (evaluation.status === 'pass') return state;
+      if (evaluation.status === 'fail') {
+        throw new ChecksFailedError(`required checks failed: ${evaluation.failed.join(', ')}`);
+      }
     }
     if (Date.now() >= deadline) {
-      throw new ChecksTimeoutError(`checks did not pass within ${opts.timeoutSeconds}s`);
+      const detail = lastLoadError instanceof Error ? `; last load error: ${lastLoadError.message}` : '';
+      throw new ChecksTimeoutError(`checks did not pass within ${opts.timeoutSeconds}s${detail}`);
     }
     await opts.sleep(opts.intervalSeconds * 1000);
   }
@@ -371,21 +393,60 @@ export function mergePullRequest(
   if (before.headRefOid !== expected.head || before.baseRefOid !== expected.base) {
     throw new StalePrError('PR head or base changed before merge');
   }
-  const result = runGh(runner, ['pr', 'merge', String(number), '--repo', repo, '--merge']);
-  requireOk(result, 'gh pr merge');
-  const after = getPullRequest(repo, number, runner);
+  // `--match-head-commit` makes GitHub reject the merge if the head moved
+  // between the check above and the merge, instead of merging a different commit.
+  const result = runGh(runner, [
+    'pr', 'merge', String(number), '--repo', repo, '--merge',
+    '--match-head-commit', expected.head,
+  ]);
+  let after: PrInfo | null = null;
+  try {
+    after = getPullRequest(repo, number, runner);
+  } catch (error: any) {
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout).trim() || `exited with ${result.status}`;
+      throw new MergeNotCompletedError(
+        `gh pr merge failed: ${detail}; could not re-read the PR to check whether it merged: ${error?.message ?? error}`,
+      );
+    }
+    throw error;
+  }
+  if (after.state === 'MERGED') {
+    // Report a merged PR accurately even when the merge command itself
+    // reported an error (for example a timeout after GitHub merged it).
+    const mergeDetail = result.status !== 0
+      ? ` (gh pr merge failed: ${(result.stderr || result.stdout).trim() || `exited with ${result.status}`})`
+      : '';
+    if (after.mergeCommit === null) {
+      // A merged PR without a merge commit (e.g. a squash or rebase merge)
+      // cannot be deployed or rolled back, so the caller must not continue.
+      throw new MergeNotCompletedError(`PR merged (state MERGED) but no merge commit was produced${after.headRefOid !== expected.head ? `; head is ${after.headRefOid} not ${expected.head}` : ''}${mergeDetail}`);
+    }
+    if (after.headRefOid !== expected.head) {
+      throw new MergeNotCompletedError(
+        `PR is MERGED with merge commit ${after.mergeCommit.oid} but its head is ${after.headRefOid}, not the reviewed commit ${expected.head}${mergeDetail}`,
+      );
+    }
+    if (result.status !== 0) {
+      throw new MergeNotCompletedError(
+        `PR is MERGED with merge commit ${after.mergeCommit.oid} at the expected head ${expected.head}, but gh pr merge reported an error${mergeDetail}`,
+      );
+    }
+    return after;
+  }
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout).trim() || `exited with ${result.status}`;
+    if (after.headRefOid !== expected.head) {
+      throw new StalePrError(
+        `PR head changed before merge: ${after.headRefOid} !== ${expected.head}; PR state is ${after.state}: ${detail}`,
+      );
+    }
+    throw new MergeNotCompletedError(`gh pr merge failed: ${detail}; PR state is ${after.state}`);
+  }
   if (after.headRefOid !== expected.head) {
-    throw new StalePrError('PR head changed during merge');
+    throw new StalePrError(`PR head changed during merge; PR state is ${after.state}`);
   }
-  if (after.state !== 'MERGED') {
-    throw new MergeNotCompletedError(`PR did not merge: state is ${after.state}`);
-  }
-  if (after.mergeCommit === null) {
-    // A merged PR without a merge commit (e.g. a squash or rebase merge)
-    // cannot be deployed or rolled back, so the caller must not continue.
-    throw new MergeNotCompletedError('PR merged but no merge commit was produced');
-  }
-  return after;
+  throw new MergeNotCompletedError(`PR did not merge: state is ${after.state}`);
 }
 
 export function commentOnPullRequest(repo: string, number: number, body: string, runner: CommandRunner = runCommand): void {

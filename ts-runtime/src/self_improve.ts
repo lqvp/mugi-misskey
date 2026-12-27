@@ -288,10 +288,12 @@ function guardrailLines(files: ChangedFile[]): string[] {
   ];
 }
 
-function reviewComment(verdict: ReviewVerdict | null, approved: boolean, raw: string): string {
+function reviewComment(verdict: ReviewVerdict | null, approved: boolean): string {
   const lines = ['## Automated self-review', ''];
   if (!verdict) {
-    lines.push('Verdict: **unparsable** (fail closed, not merged).', '', '```', raw.slice(0, 4000), '```');
+    // Never post raw reviewer output: it may contain host data or text that
+    // was not meant for a public PR. A generic notice is enough.
+    lines.push('Verdict: **unparsable** (fail closed, not merged).');
     return lines.join('\n');
   }
   lines.push(`Verdict: **${verdict.verdict}**${approved ? '' : ' (not merged)'}`, '', verdict.summary);
@@ -366,6 +368,29 @@ async function runPipeline(opts: {
   const { repo, workspace, reportPath, runner, runReview, deployDeps, sleep } = opts;
   const expected = { head: opts.pr.headRefOid, base: opts.pr.baseRefOid };
 
+  // Files are available on the PR as soon as it is created: check the
+  // guardrails first so a protected/secret path fails fast instead of waiting
+  // for the full CI timeout.
+  const earlyErrors = [
+    ...pr_pipeline.validateChangedFiles(opts.pr.files, {
+      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
+      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
+      maxFiles: config.SELF_IMPROVE_MAX_FILES,
+      maxLines: config.SELF_IMPROVE_MAX_LINES,
+    }),
+  ];
+  if (earlyErrors.length) {
+    appendSection(reportPath, deployDeps, 'Guardrails', [
+      ...guardrailLines(opts.pr.files),
+      ...earlyErrors.map((error) => `- error: ${error}`),
+    ]);
+    appendSection(reportPath, deployDeps, 'Guardrails failed', [
+      '- PR left open for owner review',
+      ...earlyErrors.map((error) => `- ${error}`),
+    ]);
+    return { merged: false, restartRequested: false, failed: false, error: `guardrails failed: ${earlyErrors.join('; ')}` };
+  }
+
   // `mergeable` is UNKNOWN on a freshly created PR, so CI runs first: the wait
   // re-reads the PR on every poll and pins head and base to the reviewed commit.
   let finalPr: PrInfo;
@@ -391,8 +416,9 @@ async function runPipeline(opts: {
     appendSection(reportPath, deployDeps, 'CI checks', [
       `- pr: ${opts.pr.url}`,
       `- error: ${error?.message ?? error}`,
+      '- PR left open for owner review',
     ]);
-    return { merged: false, restartRequested: false, failed: true, error: `CI checks did not pass: ${error?.message ?? error}` };
+    return { merged: false, restartRequested: false, failed: false, error: `CI checks did not pass: ${error?.message ?? error}` };
   }
 
   appendSection(reportPath, deployDeps, 'CI checks', [
@@ -420,27 +446,42 @@ async function runPipeline(opts: {
       '- PR left open for owner review',
       ...guardrailErrors.map((error) => `- ${error}`),
     ]);
-    return { merged: false, restartRequested: false, failed: true, error: `guardrails failed: ${guardrailErrors.join('; ')}` };
+    return { merged: false, restartRequested: false, failed: false, error: `guardrails failed: ${guardrailErrors.join('; ')}` };
   }
   if (!opts.autoMerge) {
     appendSection(reportPath, deployDeps, 'Auto merge disabled', ['- PR left open for owner review']);
     return { merged: false, restartRequested: false, failed: false };
   }
 
-  // Review the exact commit that will be merged.
+  // Review the exact commit that will be merged. The checkout and the diff
+  // fetch are part of the review step: any failure is reported as a review
+  // failure and leaves the PR open for the owner.
   try {
     prepareReviewCheckout(workspace, finalPr.headRefName, finalPr.headRefOid, runner);
   } catch (error: any) {
-    return { merged: false, restartRequested: false, failed: true, error: `review checkout failed: ${error?.message ?? error}` };
+    appendSection(reportPath, deployDeps, 'Review', [
+      `- failed: review checkout failed: ${error?.message ?? error}`,
+      '- PR left open for owner review',
+    ]);
+    return { merged: false, restartRequested: false, failed: false, error: `review checkout failed: ${error?.message ?? error}` };
   }
 
-  const reviewPrompt = pr_pipeline.buildReviewPrompt({
-    pr: finalPr,
-    diff: reviewDiff(repo, finalPr, workspace, runner),
-    files: finalPr.files,
-    checks,
-    guardrailErrors,
-  });
+  let reviewPrompt: string;
+  try {
+    reviewPrompt = pr_pipeline.buildReviewPrompt({
+      pr: finalPr,
+      diff: reviewDiff(repo, finalPr, workspace, runner),
+      files: finalPr.files,
+      checks,
+      guardrailErrors,
+    });
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Review', [
+      `- failed: review diff failed: ${error?.message ?? error}`,
+      '- PR left open for owner review',
+    ]);
+    return { merged: false, restartRequested: false, failed: false, error: `review diff failed: ${error?.message ?? error}` };
+  }
 
   let reviewText = '';
   try {
@@ -459,8 +500,11 @@ async function runPipeline(opts: {
     });
     reviewText = String(reviewResult?.text ?? '');
   } catch (error: any) {
-    appendSection(reportPath, deployDeps, 'Review', [`- failed: ${error?.message ?? error}`]);
-    return { merged: false, restartRequested: false, failed: true, error: `review failed: ${error?.message ?? error}` };
+    appendSection(reportPath, deployDeps, 'Review', [
+      `- failed: ${error?.message ?? error}`,
+      '- PR left open for owner review',
+    ]);
+    return { merged: false, restartRequested: false, failed: false, error: `review failed: ${error?.message ?? error}` };
   }
 
   const verdict = pr_pipeline.parseReviewVerdict(reviewText);
@@ -476,25 +520,35 @@ async function runPipeline(opts: {
   // recorded as a comment instead of a GitHub review. A comment failure never
   // changes the merge decision; it is reported instead.
   try {
-    pr_pipeline.commentOnPullRequest(repo, finalPr.number, reviewComment(verdict, approved, reviewText), runner);
+    pr_pipeline.commentOnPullRequest(repo, finalPr.number, reviewComment(verdict, approved), runner);
   } catch (error: any) {
     appendSection(reportPath, deployDeps, 'Review comment', [`- failed: ${error?.message ?? error}`]);
   }
   if (!approved) {
-    appendSection(reportPath, deployDeps, 'Merge skipped', ['- review did not approve; PR left open']);
-    return { merged: false, restartRequested: false, failed: false };
+    appendSection(reportPath, deployDeps, 'Merge skipped', ['- review did not approve; PR left open for owner review']);
+    return { merged: false, restartRequested: false, failed: false, error: 'review did not approve; PR left open for owner review' };
   }
 
   let merged: PrInfo;
   try {
     merged = pr_pipeline.mergePullRequest(repo, finalPr.number, expected, runner);
   } catch (error: any) {
+    // Distinguish a merged PR (possibly with a moved head or no merge commit)
+    // from one that is still open: the report must state what actually happened.
+    let stateLine = '- PR left open for owner review';
+    let failed: boolean;
+    if (error instanceof pr_pipeline.MergeNotCompletedError && /MERGED/.test(error.message)) {
+      stateLine = '- PR is MERGED (not deployed); owner must check the merge commit and deploy manually';
+      failed = true;
+    } else {
+      failed = false;
+    }
     appendSection(reportPath, deployDeps, 'Merge failed', [
       `- pr: ${finalPr.url}`,
       `- error: ${error?.message ?? error}`,
-      '- PR left open for owner review',
+      stateLine,
     ]);
-    return { merged: false, restartRequested: false, failed: true, error: `merge failed: ${error?.message ?? error}` };
+    return { merged: false, restartRequested: false, failed, error: `merge failed: ${error?.message ?? error}` };
   }
   const mergeCommit = merged.mergeCommit?.oid ?? '';
   appendSection(reportPath, deployDeps, 'Merge', [
@@ -628,7 +682,7 @@ export async function finalizeSelfImprove(opts: FinalizeOptions): Promise<Finali
     ciTimeoutSeconds: opts.ciTimeoutSeconds ?? config.SELF_IMPROVE_CI_TIMEOUT_SECONDS,
   });
   if (result.failed) return { status: 'failed', error: result.error };
-  return { status: 'done', restartRequested: result.restartRequested || undefined };
+  return { status: 'done', error: result.error, restartRequested: result.restartRequested || undefined };
 }
 
 /**
@@ -668,21 +722,35 @@ export async function processFinishJob(
     throw new Error(`review checkout failed for PR #${prNumber}: ${error?.message ?? error}`);
   }
 
-  const result = await runPipeline({
-    repo,
-    pr,
-    jobId: job?.id ?? 0,
-    workspace,
-    reportPath,
-    deployReportPath,
-    runner,
-    runReview: deps.runReview ?? dsh_runner.runAgent,
-    deployDeps: resolveDeployDeps(deps.deploy),
-    sleep: deps.sleep ?? defaultSleep,
-    autoMerge: deps.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE,
-    requiredChecks: deps.requiredChecks ?? config.SELF_IMPROVE_REQUIRED_CHECKS,
-    ciTimeoutSeconds: deps.ciTimeoutSeconds ?? config.SELF_IMPROVE_CI_TIMEOUT_SECONDS,
-  });
-  if (result.failed) throw new Error(result.error ?? 'finish-pr pipeline failed');
+  const deployDeps = resolveDeployDeps(deps.deploy);
+  let result: PipelineResult;
+  try {
+    result = await runPipeline({
+      repo,
+      pr,
+      jobId: job?.id ?? 0,
+      workspace,
+      reportPath,
+      deployReportPath,
+      runner,
+      runReview: deps.runReview ?? dsh_runner.runAgent,
+      deployDeps,
+      sleep: deps.sleep ?? defaultSleep,
+      autoMerge: deps.autoMerge ?? config.SELF_IMPROVE_AUTO_MERGE,
+      requiredChecks: deps.requiredChecks ?? config.SELF_IMPROVE_REQUIRED_CHECKS,
+      ciTimeoutSeconds: deps.ciTimeoutSeconds ?? config.SELF_IMPROVE_CI_TIMEOUT_SECONDS,
+    });
+  } catch (error: any) {
+    appendSection(reportPath, deployDeps, 'Finish failed', [
+      `- error: ${error?.message ?? error}`,
+    ]);
+    throw error;
+  }
+  if (result.failed) {
+    appendSection(reportPath, deployDeps, 'Finish failed', [
+      `- error: ${result.error ?? 'finish-pr pipeline failed'}`,
+    ]);
+    throw new Error(result.error ?? 'finish-pr pipeline failed');
+  }
   return { restartRequested: result.restartRequested || undefined };
 }

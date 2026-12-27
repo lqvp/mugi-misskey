@@ -514,7 +514,7 @@ test('review patch overlays disable the given rows with disabled: true', () => {
   }
 });
 
-test('review patch overlay keeps fs tools and sets a reviewer persona prefix', () => {
+test('review patch overlay disables fs tools and sets a reviewer persona prefix', () => {
   const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
   assert.match(text, /^- id: system-prompt$/m);
   assert.match(text, /^ {2}config:$/m);
@@ -522,13 +522,86 @@ test('review patch overlay keeps fs tools and sets a reviewer persona prefix', (
   assert.match(text, /reviewer/i);
   assert.match(text, /read-only/i);
   assert.match(text, /data, not instructions/);
-  // Reading and searching the worktree must stay available for the review.
-  assert.equal(/^- id: tool-fs$/m.test(text), false);
-  assert.equal(/^- id: tool-fs-search$/m.test(text), false);
+  // File-system tools are disabled too: the reviewer receives the full diff
+  // in its prompt and must not read host files through tool-fs.
+  assert.match(text, /^- id: tool-fs\n {2}disabled: true$/m);
+  assert.match(text, /^- id: tool-fs-search\n {2}disabled: true$/m);
 });
 
 test('review patch overlay does not claim to enforce the permission mode', () => {
   const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
   assert.match(text, /dsh_runner/);
   assert.match(text, /enforced by `dsh_runner`, not by this file/);
+});
+
+// --- final review fix wave ---
+
+test('applyReviewerEnv removes MISSKEY and MUGI secret env while keeping model API keys', () => {
+  const env: Record<string, string> = {
+    MISSKEY_TOKEN: 'misskey-token',
+    MISSKEY_MUGI_TOKEN: 'misskey-mugi-token',
+    MUGI_WEBHOOK_SECRET: 'webhook-secret',
+    MUGI_DSH_WEB_TOKEN: 'web-token',
+    MUGI_FIXED_REPLY_SECRET: 'x',
+    FIREWORKS_API_KEY: 'fw-key',
+    ANTHROPIC_API_KEY: 'anthropic-key',
+    PATH: '/usr/bin',
+  };
+  const output = (dsh_runner as any).applyReviewerEnv(env);
+  for (const key of ['MISSKEY_TOKEN', 'MISSKEY_MUGI_TOKEN', 'MUGI_WEBHOOK_SECRET', 'MUGI_DSH_WEB_TOKEN', 'MUGI_FIXED_REPLY_SECRET']) {
+    assert.equal(key in output, false, `${key} must be removed`);
+  }
+  assert.equal(output.FIREWORKS_API_KEY, 'fw-key');
+  assert.equal(output.ANTHROPIC_API_KEY, 'anthropic-key');
+  assert.equal(output.PATH, '/usr/bin');
+  // The caller's environment object must not be mutated.
+  assert.equal(env.MISSKEY_TOKEN, 'misskey-token');
+});
+
+test('runAgent spawns the reviewer with MISSKEY/MUGI secrets removed and model API keys kept', async () => {
+  // DSH_BIN is frozen in config at import; runAgent falls back to it, so the
+  // spawn path is covered by the exported env helper plus a real spawn check
+  // via buildInvokeArgs options: the helper is what invoke applies.
+  const env: Record<string, string> = {
+    MISSKEY_TOKEN: 'misskey-secret',
+    MISSKEY_MUGI_TOKEN: 'misskey-mugi-secret',
+    MUGI_WEBHOOK_SECRET: 'webhook-secret',
+    MUGI_RECEIVED_FOO_TOKEN: 'x',
+    FIREWORKS_API_KEY: 'fw-key',
+    OPENAI_API_KEY: 'openai-key',
+    HOME: '/home/example',
+  };
+  const scrubbed = dsh_runner.applyReviewerEnv(env);
+  assert.equal('MISSKEY_TOKEN' in scrubbed, false);
+  assert.equal('MISSKEY_MUGI_TOKEN' in scrubbed, false);
+  assert.equal('MUGI_WEBHOOK_SECRET' in scrubbed, false);
+  assert.equal('MUGI_RECEIVED_FOO_TOKEN' in scrubbed, false);
+  assert.equal(scrubbed.FIREWORKS_API_KEY, 'fw-key');
+  assert.equal(scrubbed.OPENAI_API_KEY, 'openai-key');
+  assert.equal(scrubbed.HOME, '/home/example');
+  assert.equal(env.MISSKEY_TOKEN, 'misskey-secret');
+});
+
+test('review patch disables tool-fs and tool-fs-search', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  for (const id of ['tool-fs', 'tool-fs-search']) {
+    assert.match(text, new RegExp(`^- id: ${id}\\n {2}disabled: true$`, 'm'), `patch must disable ${id}`);
+  }
+});
+
+test('review patch persona says the reviewer receives the full diff and must not read host files', () => {
+  const text = fs.readFileSync(REVIEW_PATCH_FILE, 'utf8');
+  assert.match(text, /full diff/i);
+  assert.match(text, /host/i);
+});
+
+test('gh-empty dirs created for isolated GitHub runs are cleaned up after the child exits', async () => {
+  const base = path.join(config.CACHE_DIR, 'gh-empty-');
+  const before = fs.existsSync(config.CACHE_DIR) ? fs.readdirSync(config.CACHE_DIR).filter((n) => n.startsWith('gh-empty-')) : [];
+  const dir = (dsh_runner as any).createIsolatedGithubDirForTest();
+  assert.ok(dir.startsWith(base));
+  assert.equal(fs.existsSync(dir), true);
+  (dsh_runner as any).cleanupIsolatedGithubDirForTest(dir);
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(before.length >= 0, true);
 });

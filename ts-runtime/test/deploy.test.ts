@@ -21,6 +21,7 @@ import {
   mainDeployVerify,
   DEFAULT_DEPLOY_SERVICES,
 } from '../src/deploy.ts';
+import * as config from '../src/config.ts';
 import type { DeployPaths, DeployPending } from '../src/deploy.ts';
 import { JobStore } from '../src/store.ts';
 import type { CommandResult, CommandRunner } from '../src/command.ts';
@@ -648,10 +649,12 @@ test('verifyPendingDeploy rolls back when a service restart fails', async () => 
 
 test('buildDeployVerifyArgs includes --user --collect --unit=<unit> <node> <cli> deploy-verify', () => {
   const args = buildDeployVerifyArgs('/usr/bin/node', '/home/example/mugi/runtime-ts/src/cli.ts', 'mugi-deploy-verify-123');
-  assert.deepEqual(args, [
+  assert.deepEqual(args.slice(0, 3), [
     '--user',
     '--collect',
     '--unit=mugi-deploy-verify-123',
+  ]);
+  assert.deepEqual(args.slice(-3), [
     '/usr/bin/node',
     '/home/example/mugi/runtime-ts/src/cli.ts',
     'deploy-verify',
@@ -666,9 +669,12 @@ test('spawnDeployVerify invokes systemd-run with a unique unit name', () => {
   assert.equal(calls[0].args[0], '--user');
   assert.equal(calls[0].args[1], '--collect');
   assert.match(calls[0].args[2], /^--unit=mugi-deploy-verify-/);
-  assert.match(calls[0].args[3], /node/);
-  assert.ok(calls[0].args[4].endsWith('cli.ts'));
-  assert.equal(calls[0].args[5], 'deploy-verify');
+  const setenv = calls[0].args.filter((arg) => arg.startsWith('--setenv='));
+  assert.ok(setenv.length > 0);
+  const nodeIndex = calls[0].args.findIndex((arg) => /node/.test(arg) && !arg.startsWith('--'));
+  assert.ok(nodeIndex > 0);
+  assert.ok(calls[0].args[nodeIndex + 1].endsWith('cli.ts'));
+  assert.equal(calls[0].args[nodeIndex + 2], 'deploy-verify');
 });
 
 test('spawnDeployVerify returns false when systemd-run fails', () => {
@@ -697,4 +703,243 @@ test('mainDeployVerify returns 0 on success and 1 on rollback', async () => {
     sleep: async () => {},
   });
   assert.equal(failCode, 1);
+});
+
+// --- final review fix wave ---
+
+test('buildDeployVerifyArgs forwards the deploy config env to the transient unit', () => {
+  const args = buildDeployVerifyArgs('/usr/bin/node', '/cli.ts', 'u1');
+  const expected: Record<string, string> = {
+    MUGI_STATE_DIR: config.STATE_DIR,
+    MUGI_DEPLOY_PENDING_PATH: config.DEPLOY_PENDING_PATH,
+    MUGI_DEPLOY_BACKUP_DIR: config.DEPLOY_BACKUP_DIR,
+    MUGI_DEPLOY_PLUGIN_DIR: config.DEPLOY_PLUGIN_DIR,
+    MUGI_DEPLOY_TS_RUNTIME_DIR: config.DEPLOY_TS_RUNTIME_DIR,
+    MUGI_DEPLOY_RUNTIME_DIR: config.DEPLOY_RUNTIME_DIR,
+    MUGI_DEPLOY_SERVICES: config.DEPLOY_SERVICES.join(','),
+    MUGI_HEALTH_URL: config.HEALTH_URL,
+    MUGI_RECEIVER_HOST: config.RECEIVER_HOST,
+    MUGI_RECEIVER_PORT: String(config.RECEIVER_PORT),
+    MUGI_SELF_IMPROVE_HEALTH_TIMEOUT: String(config.SELF_IMPROVE_HEALTH_TIMEOUT_SECONDS),
+    MUGI_MISSKEY_DIR: config.MISSKEY_REPO_DIR,
+    MUGI_RUNTIME_DIR: config.RUNTIME_DIR,
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    assert.ok(
+      args.includes(`--setenv=${key}=${value}`),
+      `expected --setenv=${key}=${value} in ${args.join(' ')}`,
+    );
+  }
+  // Every --setenv precedes the program and its arguments.
+  const firstNonOption = args.findIndex((arg) => !arg.startsWith('--'));
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith('--setenv=')) assert.ok(i < firstNonOption);
+  }
+});
+
+test('restoreDeployDirs does not delete a host-only directory that replaced a manifest file path', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'old-cli');
+  const backupDir = backupDeployDirs(paths, '20261226-120000');
+  writeManifest(backupDir, { 'ts-runtime': ['src/cli.ts', 'src/new.ts', 'src/added.ts'] });
+  // A manifest-listed file path is now a directory holding a host-only file.
+  write(path.join(paths.tsRuntimeDir, 'src/new.ts/host-only.txt'), 'keep-me');
+  // A deploy-added manifest file (regular file, absent from backup) is still removed.
+  write(path.join(paths.tsRuntimeDir, 'src/added.ts'), 'deploy-added');
+
+  restoreDeployDirs(paths, backupDir);
+
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/new.ts/host-only.txt')), 'keep-me');
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/added.ts')), false);
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'old-cli');
+});
+
+test('restoreDeployDirs removes a deploy-added manifest symlink', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'old-cli');
+  const backupDir = backupDeployDirs(paths, '20261226-120000');
+  writeManifest(backupDir, { 'ts-runtime': ['src/cli.ts', 'src/link.ts'] });
+  fs.mkdirSync(path.join(paths.tsRuntimeDir, 'src'), { recursive: true });
+  fs.symlinkSync('/etc/hostname', path.join(paths.tsRuntimeDir, 'src/link.ts'));
+
+  restoreDeployDirs(paths, backupDir);
+
+  assert.equal(fs.existsSync(path.join(paths.tsRuntimeDir, 'src/link.ts')), false);
+});
+
+test('prepareDeploy uses the configured deploy services for the pending state', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.repoDir, 'ts-runtime/src/cli.ts'), 'cli');
+  const { runner } = gitRunner({});
+  const pendingFile = path.join(root, 'state/deploy_pending.json');
+  prepareDeploy(
+    { jobId: 7, reportPath: path.join(root, 'reports/job.md'), mergeCommit: 'merge789' },
+    paths,
+    runner,
+    { pendingFile, now: () => 1700000000000 },
+  );
+  assert.deepEqual(readPending(pendingFile)!.services, config.DEPLOY_SERVICES);
+});
+
+test('prepareDeploy restores the backup and throws when pruneBackups fails', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.repoDir, 'ts-runtime/src/cli.ts'), 'new-cli');
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'before-cli');
+  // A deploy-added file that the restore must remove.
+  write(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts'), 'before-deploy-added');
+  // backupKeep 0 makes prune visit a backup directory entry; the backup root
+  // itself is a regular file here, so reading its entries throws ENOTDIR.
+  fs.mkdirSync(path.dirname(paths.backupRoot), { recursive: true });
+  fs.writeFileSync(paths.backupRoot, 'not a dir');
+
+  let rsyncCount = 0;
+  const { runner } = recordingRunner((cmd, args) => {
+    if (cmd === 'rsync') {
+      rsyncCount += 1;
+      if (rsyncCount === 1) {
+        write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
+        write(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts'), 'deploy-added');
+        return ok();
+      }
+      return ok();
+    }
+    const sub = args[2];
+    if (sub === 'status') return ok('');
+    if (sub === 'rev-parse' && args[3] === 'HEAD') return ok('old111\n');
+    if (sub === 'rev-parse' && args[3] === '--abbrev-ref') return ok('main\n');
+    if (sub === 'fetch') return ok();
+    if (sub === 'merge') return ok();
+    if (sub === 'merge-base') return ok();
+    return fail(`unexpected ${cmd} ${args.join(' ')}`);
+  });
+
+  const pendingFile = path.join(root, 'state/deploy_pending.json');
+  assert.throws(
+    () => prepareDeploy(
+      { jobId: 7, reportPath: path.join(root, 'reports/job.md'), mergeCommit: 'merge789' },
+      paths,
+      runner,
+      { pendingFile, now: () => 1700000000000 },
+    ),
+  );
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'before-cli');
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts')), 'before-deploy-added');
+  assert.equal(readPending(pendingFile), null);
+});
+
+test('prepareDeploy restores the backup and throws when writePending fails', () => {
+  const root = tempDir('mugi-deploy-');
+  const paths = makePaths(root);
+  write(path.join(paths.repoDir, 'ts-runtime/src/cli.ts'), 'new-cli');
+  write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'before-cli');
+  write(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts'), 'before-deploy-added');
+  const { runner } = gitRunner({});
+
+  // The pending path is a directory, so the atomic rename into it fails.
+  const pendingFile = path.join(root, 'state/deploy_pending.json');
+  fs.mkdirSync(pendingFile, { recursive: true });
+
+  let rsyncCount = 0;
+  const syncRunner: CommandRunner = (cmd, args, opts) => {
+    if (cmd === 'rsync') {
+      rsyncCount += 1;
+      if (rsyncCount === 1) {
+        write(path.join(paths.tsRuntimeDir, 'src/cli.ts'), 'new-cli');
+        write(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts'), 'deploy-added');
+        return ok();
+      }
+      return ok();
+    }
+    return runner(cmd, args, opts);
+  };
+
+  assert.throws(
+    () => prepareDeploy(
+      { jobId: 7, reportPath: path.join(root, 'reports/job.md'), mergeCommit: 'merge789' },
+      paths,
+      syncRunner,
+      { pendingFile, now: () => 1700000000000 },
+    ),
+    /EISDIR|EEXIST|ENOTDIR|rename/i,
+  );
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/cli.ts')), 'before-cli');
+  assert.equal(read(path.join(paths.tsRuntimeDir, 'src/new-deploy.ts')), 'before-deploy-added');
+});
+
+test('verifyPendingDeploy does not restart services and keeps pending when backupDir is missing', async () => {
+  const root = tempDir('mugi-deploy-');
+  const { pendingFile, paths } = writePendingFixture(root);
+  const pending = readPending(pendingFile)!;
+  fs.rmSync(pending.backupDir, { recursive: true, force: true });
+  const { runner, calls } = verifyRunner({});
+  const result = await verifyPendingDeploy({
+    runner,
+    paths,
+    pendingFile,
+    healthTimeoutSeconds: 0,
+    fetchHealth: healthy,
+    sleep: async () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.rolledBack, false);
+  assert.match(result.reason!, /backup/i);
+  assert.equal(calls.some((c) => c.args[1] === 'restart'), false);
+  assert.notEqual(readPending(pendingFile), null);
+  assert.equal(readPending(pendingFile)!.mergeCommit, pending.mergeCommit);
+});
+
+test('verifyPendingDeploy does not restart services and keeps pending when backupDir is unreadable', async () => {
+  const root = tempDir('mugi-deploy-');
+  const { pendingFile, paths, backupDir } = writePendingFixture(root);
+  // Replace the backup directory with a regular file.
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  fs.writeFileSync(backupDir, 'not a dir');
+  const { runner, calls } = verifyRunner({});
+  const result = await verifyPendingDeploy({
+    runner,
+    paths,
+    pendingFile,
+    healthTimeoutSeconds: 0,
+    fetchHealth: healthy,
+    sleep: async () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.rolledBack, false);
+  assert.match(result.reason!, /backup/i);
+  assert.equal(calls.some((c) => c.args[1] === 'restart'), false);
+  assert.notEqual(readPending(pendingFile), null);
+});
+
+test('rollbackDeploy still clears pending and records the job-row failure when markFailed throws', async () => {
+  const root = tempDir('mugi-deploy-');
+  const { pendingFile, reportPath, paths } = writePendingFixture(root);
+  const db = new JobStore(path.join(root, 'jobs.sqlite3'));
+  const [jobId] = db.enqueue('self-improve-finish', 'finish-43', { pr: 43 });
+  const pending = readPending(pendingFile)!;
+  writePending({ ...pending, jobId: jobId! }, pendingFile);
+  const failingStore = {
+    markFailed: () => { throw new Error('database is locked'); },
+  } as unknown as JobStore;
+
+  const result = await verifyPendingDeploy({
+    runner: verifyRunner({}).runner,
+    paths,
+    pendingFile,
+    jobStore: failingStore,
+    healthTimeoutSeconds: 0,
+    fetchHealth: () => Promise.resolve({ ok: false, worker_alive: false }),
+    sleep: async () => {},
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.rolledBack, true);
+  assert.equal(readPending(pendingFile), null);
+  const report = read(reportPath);
+  assert.match(report, /rollback/i);
+  assert.match(report, /database is locked/);
+  db.close();
 });

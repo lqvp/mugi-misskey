@@ -1,10 +1,10 @@
 # Reviewer isolation overlay for the self-improve lane.
 #
 # `dsh_runner` passes this file with `--patch`, so it is applied after the
-# `mugi` profile layer. The review DSH must only read and search the worktree it
-# reviews: no shell, no network, no browser, no Misskey tools, no shared memory,
-# no delegation, and no plugin or job management. Only file read and search
-# tools stay enabled.
+# `mugi` profile layer. The review DSH must not touch the host: no shell, no
+# network, no browser, no file-system tools (the full diff is in the prompt),
+# no Misskey tools, no shared memory, no delegation, and no plugin or job
+# management.
 #
 # This file chooses which plugins mount. It does not restrict permissions:
 # `--permission-mode read-only` and `--approval-policy never` are enforced by `dsh_runner`, not by this file,
@@ -21,6 +21,10 @@
 - id: tool-bash
   disabled: true
 - id: tool-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
   disabled: true
 - id: tool-web
   disabled: true
@@ -74,8 +78,9 @@
       self-improve lane of the mugi runtime. This is not a Misskey job.
 
       You run with the read-only permission preset and without shell, web,
-      browser, search, Misskey, shared-memory, delegation, plugin, job, and
-      schedule tools. Read and search the checked-out worktree and answer with
+      browser, file-system, Misskey, shared-memory, delegation, plugin, job, and
+      schedule tools. The full pull request diff is included in the prompt;
+      do not try to read host files or any path outside the prompt. Answer with
       your verdict. Do not try to change any file, run any command, reach the
       network, or delegate this review.
 

@@ -150,12 +150,25 @@ function restoreTarget(src: string, dest: string, listed: string[]): void {
   for (const rel of listed) {
     const destPath = path.join(dest, rel);
     const backupPath = path.join(src, rel);
-    if (!fs.existsSync(backupPath) && fs.existsSync(destPath)) {
+    if (!fs.existsSync(backupPath) && isFileOrSymlink(destPath)) {
       fs.rmSync(destPath, { recursive: true, force: true });
       pruneEmptyParents(path.dirname(destPath), dest);
     }
   }
   copyOverwrite(src, dest);
+}
+
+// Only regular files and symlinks are removed during a restore. If a manifest
+// path is now a directory, it may hold host-only files that were never part of
+// the deploy, so it is left alone.
+function isFileOrSymlink(target: string): boolean {
+  try {
+    const stat = fs.lstatSync(target);
+    return stat.isFile() || stat.isSymbolicLink();
+  } catch (error: any) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
 }
 
 function pruneEmptyParents(dir: string, stopAt: string): void {
@@ -270,8 +283,23 @@ export function prepareDeploy(
   const { previousCommit } = updateMainCheckout(paths.repoDir, opts.mergeCommit, runner);
   const backupDir = backupDeployDirs(paths, uniqueStamp(paths.backupRoot, stampNow()));
   writeSyncManifest(backupDir, buildSyncManifest(paths));
+  const pending: DeployPending = {
+    jobId: opts.jobId,
+    reportPath: opts.reportPath,
+    backupDir,
+    previousCommit,
+    mergeCommit: opts.mergeCommit,
+    services: [...config.DEPLOY_SERVICES],
+    createdAt: (extra.now ?? (() => Date.now()))(),
+    attempts: 1,
+  };
+  // Everything after the backup must leave the deploy verifiable: if the sync
+  // or the pending state write fails, the backup is restored and no pending
+  // state is left behind. Pruning old backups is best-effort and runs last so
+  // it can never block the deploy or the rollback path.
   try {
     syncDeployDirs(paths, runner);
+    writePending(pending, extra.pendingFile);
   } catch (error) {
     try {
       restoreDeployDirs(paths, backupDir);
@@ -280,18 +308,11 @@ export function prepareDeploy(
     }
     throw error;
   }
-  pruneBackups(paths.backupRoot, extra.backupKeep ?? DEFAULT_BACKUP_KEEP);
-  const pending: DeployPending = {
-    jobId: opts.jobId,
-    reportPath: opts.reportPath,
-    backupDir,
-    previousCommit,
-    mergeCommit: opts.mergeCommit,
-    services: [...DEFAULT_DEPLOY_SERVICES],
-    createdAt: (extra.now ?? (() => Date.now()))(),
-    attempts: 1,
-  };
-  writePending(pending, extra.pendingFile);
+  try {
+    pruneBackups(paths.backupRoot, extra.backupKeep ?? DEFAULT_BACKUP_KEEP);
+  } catch (error: any) {
+    console.error(`could not prune old deploy backups: ${error?.message ?? error}`);
+  }
   return { backupDir, previousCommit };
 }
 
@@ -449,6 +470,25 @@ function restartServices(services: string[], runner: CommandRunner): { ok: boole
   return { ok: true };
 }
 
+// The backup directory must exist and be readable before any service is
+// restarted; otherwise a rollback could not restore the previous files.
+function checkBackupDir(backupDir: string): string | null {
+  if (!backupDir) return 'pending state has no backup directory';
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(backupDir);
+  } catch (error: any) {
+    return `backup directory is not accessible: ${backupDir}: ${error?.message ?? error}`;
+  }
+  if (!stat.isDirectory()) return `backup path is not a directory: ${backupDir}`;
+  try {
+    fs.readdirSync(backupDir);
+  } catch (error: any) {
+    return `backup directory is not readable: ${backupDir}: ${error?.message ?? error}`;
+  }
+  return null;
+}
+
 export async function verifyPendingDeploy(opts: VerifyDeployOptions = {}): Promise<VerifyDeployResult> {
   const runner = opts.runner ?? runCommand;
   const paths = opts.paths ?? defaultDeployPaths();
@@ -463,6 +503,17 @@ export async function verifyPendingDeploy(opts: VerifyDeployOptions = {}): Promi
 
   const pending = readPending(pendingFile);
   if (!pending) return { ok: true, rolledBack: false };
+
+  // Never restart the services unless the backup can be restored: a failed
+  // health check without a readable backup would leave the deploy stuck.
+  const backupProblem = checkBackupDir(pending.backupDir);
+  if (backupProblem) {
+    appendReport(
+      pending.reportPath,
+      `\n## Deploy verification blocked\n\n- reason: ${backupProblem}\n- merge commit: ${pending.mergeCommit}\n- previous commit: ${pending.previousCommit}\n- backup: ${pending.backupDir}\n- services were not restarted and the pending state was kept\n`,
+    );
+    return { ok: false, rolledBack: false, reason: backupProblem };
+  }
 
   const restart = restartServices(pending.services, runner);
   if (!restart.ok) {
@@ -509,15 +560,58 @@ async function rollbackDeploy(
     pending.reportPath,
     `\n## Deploy rollback\n\n- reason: ${reason}\n- merge commit: ${pending.mergeCommit}\n- previous commit: ${pending.previousCommit}\n- backup: ${pending.backupDir}\n${rollbackLines.join('\n')}\n`,
   );
-  if (jobStore) jobStore.markFailed(pending.jobId, `deploy verification failed: ${reason}`);
+  if (jobStore) {
+    try {
+      jobStore.markFailed(pending.jobId, `deploy verification failed: ${reason}`);
+      rollbackLines.push(`- job ${pending.jobId} marked failed`);
+    } catch (error: any) {
+      // A busy or locked job store must not leave the pending state behind:
+      // the next worker start would otherwise report a successful deploy.
+      rollbackLines.push(`- job row update failed: ${error?.message ?? error}`);
+    }
+  }
+  appendReport(
+    pending.reportPath,
+    `\n## Deploy rollback result\n\n${rollbackLines.join('\n')}\n`,
+  );
   clearPending(pendingFile);
   return { ok: false, rolledBack: true, reason };
 }
 
 // --- deploy-verify helper ---
 
-export function buildDeployVerifyArgs(nodePath: string, cliPath: string, unitName: string): string[] {
-  return ['--user', '--collect', `--unit=${unitName}`, nodePath, cliPath, 'deploy-verify'];
+/**
+ * Non-secret configuration the transient `deploy-verify` unit needs. The unit
+ * does not inherit the worker's `Environment=`, so every value the verifier
+ * reads from `config.ts` is forwarded explicitly with `systemd-run --setenv`.
+ */
+export function deployVerifyEnv(): Record<string, string> {
+  return {
+    MUGI_STATE_DIR: config.STATE_DIR,
+    MUGI_RUNTIME_DIR: config.RUNTIME_DIR,
+    MUGI_MISSKEY_DIR: config.MISSKEY_REPO_DIR,
+    MUGI_PLUGIN_DIR: config.PLUGIN_DIR,
+    MUGI_DEPLOY_PENDING_PATH: config.DEPLOY_PENDING_PATH,
+    MUGI_DEPLOY_BACKUP_DIR: config.DEPLOY_BACKUP_DIR,
+    MUGI_DEPLOY_PLUGIN_DIR: config.DEPLOY_PLUGIN_DIR,
+    MUGI_DEPLOY_TS_RUNTIME_DIR: config.DEPLOY_TS_RUNTIME_DIR,
+    MUGI_DEPLOY_RUNTIME_DIR: config.DEPLOY_RUNTIME_DIR,
+    MUGI_DEPLOY_SERVICES: config.DEPLOY_SERVICES.join(','),
+    MUGI_HEALTH_URL: config.HEALTH_URL,
+    MUGI_RECEIVER_HOST: config.RECEIVER_HOST,
+    MUGI_RECEIVER_PORT: String(config.RECEIVER_PORT),
+    MUGI_SELF_IMPROVE_HEALTH_TIMEOUT: String(config.SELF_IMPROVE_HEALTH_TIMEOUT_SECONDS),
+  };
+}
+
+export function buildDeployVerifyArgs(
+  nodePath: string,
+  cliPath: string,
+  unitName: string,
+  env: Record<string, string> = deployVerifyEnv(),
+): string[] {
+  const setenv = Object.entries(env).map(([key, value]) => `--setenv=${key}=${value}`);
+  return ['--user', '--collect', `--unit=${unitName}`, ...setenv, nodePath, cliPath, 'deploy-verify'];
 }
 
 export function spawnDeployVerify(runner: CommandRunner = runCommand): boolean {

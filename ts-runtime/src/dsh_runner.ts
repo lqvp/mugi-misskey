@@ -104,14 +104,50 @@ const ISOLATED_GITHUB_REMOVED_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK
 /**
  * Create a fresh empty directory for `GH_CONFIG_DIR` so an isolated agent finds
  * no `gh` credentials. The directory lives under the state dir, holds no
- * secrets, and is left for host cleanup; a caller that wants a specific
- * location passes `isolatedGithubDir`.
+ * secrets, and is removed by `invoke` after the child exits; a caller that
+ * wants a specific location passes `isolatedGithubDir`.
  */
 function createIsolatedGithubDir(): string {
   config.ensureStateDirs();
   const dir = fs.mkdtempSync(path.join(config.CACHE_DIR, 'gh-empty-'));
   try { fs.chmodSync(dir, 0o700); } catch { /* advisory */ }
   return dir;
+}
+
+function cleanupIsolatedGithubDir(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Advisory: a leftover empty directory holds no secrets.
+  }
+}
+
+// Keys removed from the environment of a reviewer (read-only) agent. The
+// reviewer receives the full PR diff in its prompt and must not be able to
+// reach Misskey or any mugi secret through env vars; model API keys stay so
+// the DSH can talk to its LLM provider.
+const REVIEWER_REMOVED_KEYS = [
+  'MISSKEY_TOKEN',
+  'MISSKEY_MUGI_TOKEN',
+  'MISSKEY_WEBHOOK_SECRET',
+  'MUGI_WEBHOOK_SECRET',
+  'MUGI_DSH_WEB_TOKEN',
+  'MUGI_FIXED_REPLY_SECRET',
+  'MUGI_FIXED_REPLY_SECRET',
+];
+
+/**
+ * Return a copy of `env` with MISSKEY/MUGI secret variables removed. Model
+ * provider API keys (FIREWORKS_API_KEY, ANTHROPIC_API_KEY, ...) are kept.
+ */
+export function applyReviewerEnv(env: Record<string, string>): Record<string, string> {
+  const scrubbed: Record<string, string> = { ...env };
+  for (const key of REVIEWER_REMOVED_KEYS) delete scrubbed[key];
+  for (const key of Object.keys(scrubbed)) {
+    if (/^MUGI_.*(TOKEN|SECRET|PASSWORD)/i.test(key)) delete scrubbed[key];
+    if (/^MISSKEY_.*(TOKEN|SECRET|PASSWORD)/i.test(key)) delete scrubbed[key];
+  }
+  return scrubbed;
 }
 
 /**
@@ -190,11 +226,13 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
   env.MUGI_MEMORY_DIR = memoryDir;
   if (options.maintenance) env.MUGI_MAINTENANCE_MODE = '1';
   else delete env.MUGI_MAINTENANCE_MODE;
+  if (options.permissionMode === 'read-only') env = applyReviewerEnv(env);
   if (options.isolatedGithub) {
     env = applyIsolatedGithubEnv(env, options.isolatedGithubDir ?? createIsolatedGithubDir());
   }
 
   const cmd = buildInvokeArgs(options);
+  const createdGithubDir = options.isolatedGithub && !options.isolatedGithubDir ? env.GH_CONFIG_DIR : null;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd[0], cmd.slice(1), {
       cwd: workspace,
@@ -217,10 +255,12 @@ function invoke(prompt: string, options: InvokeOptions): Promise<any> {
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
     child.on('error', (error) => {
       if (timer) clearTimeout(timer);
+      if (createdGithubDir) cleanupIsolatedGithubDir(createdGithubDir);
       reject(error);
     });
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
+      if (createdGithubDir) cleanupIsolatedGithubDir(createdGithubDir);
       const parsed = parseEvents(stdout);
       resolve({
         returncode: code ?? -1,
@@ -328,3 +368,7 @@ export async function runAgent(
     prompt_chars: prompt.length,
   };
 }
+
+// Test hooks for the isolated GitHub directory helpers.
+export const createIsolatedGithubDirForTest = createIsolatedGithubDir;
+export { cleanupIsolatedGithubDir as cleanupIsolatedGithubDirForTest };

@@ -95,10 +95,16 @@ export function enqueueSelfImproveFinish(pr: number): string {
   if (!Number.isInteger(pr) || pr <= 0) {
     throw new Error(`PR number must be a positive integer, got ${pr}`);
   }
-  const key = `self-improve-finish:${pr}`;
   const jobStore = new store.JobStore(config.DB_PATH);
   try {
-    const [, created] = jobStore.enqueue('self-improve-finish', key, { pr, lane: 'self-improve-finish', trigger: 'manual' });
+    // `self-improve-finish:<pr>` is the dedupe key of every finish job for this
+    // PR. A queued or running job still blocks a duplicate, but a finished
+    // (done or failed) one may be re-run: the owner retries `finish-pr` after
+    // a failure or after reviewing the PR.
+    const existing = jobStore.getByDedupeKey(`self-improve-finish:${pr}`);
+    if (existing && (existing.status === 'queued' || existing.status === 'running')) return 'duplicate';
+    if (existing) jobStore.deleteJob(existing.id);
+    const [, created] = jobStore.enqueue('self-improve-finish', `self-improve-finish:${pr}`, { pr, lane: 'self-improve-finish', trigger: 'manual' });
     return created ? 'queued' : 'duplicate';
   } finally {
     jobStore.close();
@@ -131,7 +137,8 @@ export function mainSelfImprove(): void {
 
 export function mainSelfImproveFinish(pr: number): void {
   config.ensureStateDirs();
-  enqueueSelfImproveFinish(pr);
+  const outcome = enqueueSelfImproveFinish(pr);
+  console.log(`finish-pr ${pr}: ${outcome}`);
 }
 
 export function mainMemoryOrganize(): void {

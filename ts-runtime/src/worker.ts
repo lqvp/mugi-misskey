@@ -150,6 +150,13 @@ export function selfImprovePreflight(job: any, deps: { runner?: CommandRunner } 
   if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
     throw new Error(`maintenance workspace missing: ${workspace}`);
   }
+  // The agent gets the memory directory as an extra read/write dir. A dirty
+  // memory tree left by an earlier run would be committed and pushed by the
+  // next normal job's sync, so refuse to start until it is clean.
+  const memoryStatus = repoStatusOutput(config.MEMORY_DIR, runner);
+  if (memoryStatus !== null && memoryStatus !== '') {
+    throw new Error(`memory workspace is not clean: ${memoryStatus.split(/\r?\n/)[0]}`);
+  }
   const mainSnapshot = mainRepoSnapshot(config.MISSKEY_REPO_DIR, runner);
   const branch = self_improve.branchNameForJob(job.id);
   const { baseHead } = self_improve.prepareWorktree(workspace, branch, runner);
@@ -160,6 +167,32 @@ export function selfImprovePreflight(job: any, deps: { runner?: CommandRunner } 
     mainSnapshot,
     memorySnapshot: repoSnapshot(config.MEMORY_DIR, runner),
   };
+}
+
+function repoStatusOutput(dir: string, runner: CommandRunner = runCommand): string | null {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+  try {
+    return gitOutput(dir, ['status', '--porcelain'], runner);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Restore the memory worktree to its committed state after a self-improve run
+ * that changed it. The agent must not edit memory; a dirty tree would otherwise
+ * be picked up by the next normal job's sync and pushed to the public repo.
+ */
+export function revertMemoryWorkspace(deps: { runner?: CommandRunner } = {}): string | null {
+  const runner = deps.runner ?? runCommand;
+  if (!fs.existsSync(config.MEMORY_DIR) || !fs.statSync(config.MEMORY_DIR).isDirectory()) return null;
+  try {
+    gitOutput(config.MEMORY_DIR, ['checkout', '--', '.'], runner);
+    gitOutput(config.MEMORY_DIR, ['clean', '-fd'], runner);
+    return null;
+  } catch (error: any) {
+    return `could not restore memory workspace: ${error?.message ?? error}`;
+  }
 }
 
 function maintenancePreflight(job: any, runner: CommandRunner = runCommand): { context: any | null; error: string | null } {
@@ -206,6 +239,10 @@ export function maintenancePostflight(
       if (context.memorySnapshot !== null) {
         const snapshot = deps.memorySnapshot ? deps.memorySnapshot() : repoSnapshot(config.MEMORY_DIR, runner);
         if (snapshot !== context.memorySnapshot) {
+          const revertError = revertMemoryWorkspace({ runner });
+          if (revertError) {
+            return `maintenance guard: memory workspace changed during self-improve; ${revertError}`;
+          }
           return 'maintenance guard: memory workspace changed during self-improve';
         }
       }

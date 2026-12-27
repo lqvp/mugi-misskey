@@ -563,7 +563,7 @@ test('mergePullRequest throws MergeNotCompletedError when the PR is MERGED witho
   );
 });
 
-test('mergePullRequest throws when post-view head changed', () => {
+test('mergePullRequest throws when post-view head changed and the PR merged with a different head', () => {
   let viewCount = 0;
   const { runner } = fakeRunner((cmd, args) => {
     if (args[1] === 'view') {
@@ -588,9 +588,17 @@ test('mergePullRequest throws when post-view head changed', () => {
     }
     return { status: 0, stdout: '', stderr: '' };
   });
+  // The PR is MERGED with a different head: report the actual merged state
+  // and merge commit instead of claiming the PR was left open.
   assert.throws(
     () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
-    StalePrError,
+    (error: any) => {
+      assert.ok(error instanceof MergeNotCompletedError);
+      assert.match(error.message, /MERGED/);
+      assert.match(error.message, /merge789/);
+      assert.match(error.message, /changed/);
+      return true;
+    },
   );
 });
 
@@ -685,4 +693,212 @@ test('evaluateChecks returns pending when any matching check is pending', () => 
     makeCheck({ name: 'test (windows)', state: 'PENDING', bucket: 'pending' }),
   ], ['test']);
   assert.equal(result.status, 'pending');
+});
+
+// --- final review fix wave ---
+
+test('waitForChecks retries transient load errors until a later load succeeds', async () => {
+  let loads = 0;
+  const sleeps: number[] = [];
+  const result = await waitForChecks(
+    () => {
+      loads += 1;
+      if (loads <= 2) throw new Error('gh pr view failed: HTTP 502');
+      return { pr: makePr(), checks: [makeCheck({ name: 'test' })] };
+    },
+    { requiredChecks: ['test'], expectedHead: 'abc123', expectedBase: 'def456', timeoutSeconds: 60, intervalSeconds: 1, sleep: async (ms) => { sleeps.push(ms); } },
+  );
+  assert.equal(result.pr.number, 63);
+  assert.equal(loads, 3);
+  assert.deepEqual(sleeps, [1000, 1000]);
+});
+
+test('waitForChecks gives up with the last load error after consecutive transient failures', async () => {
+  let loads = 0;
+  await assert.rejects(
+    waitForChecks(
+      () => {
+        loads += 1;
+        throw new Error('gh pr view failed: HTTP 502');
+      },
+      { requiredChecks: ['test'], expectedHead: 'abc123', expectedBase: 'def456', timeoutSeconds: 60, intervalSeconds: 1, sleep: async () => {}, maxConsecutiveErrors: 3 },
+    ),
+    /HTTP 502/,
+  );
+  assert.equal(loads, 3);
+});
+
+test('waitForChecks still throws ChecksTimeoutError when load errors persist until the deadline', async () => {
+  let now = 0;
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    await assert.rejects(
+      waitForChecks(
+        () => { throw new Error('network down'); },
+        {
+          requiredChecks: ['test'],
+          expectedHead: 'abc123',
+          expectedBase: 'def456',
+          timeoutSeconds: 2,
+          intervalSeconds: 1,
+          sleep: async (ms) => { now += ms; },
+        },
+      ),
+      (error: any) => error instanceof ChecksTimeoutError && /network down/.test(error.message),
+    );
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('mergePullRequest passes --match-head-commit with the expected head to gh pr merge', () => {
+  const viewJson = JSON.stringify({
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve-20261227-12',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    baseRefOid: 'def456',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  });
+  let viewCount = 0;
+  const { runner, calls } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      viewCount += 1;
+      const body = viewCount === 1 ? viewJson : viewJson.replace('"state":"OPEN"', '"state":"MERGED"').replace('"mergeCommit":null', '"mergeCommit":{"oid":"merge789"}');
+      return { status: 0, stdout: body, stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner);
+  const mergeCall = calls.find((c) => c.args[1] === 'merge');
+  assert.ok(mergeCall);
+  const index = mergeCall!.args.indexOf('--match-head-commit');
+  assert.ok(index !== -1, 'gh pr merge must pin the head commit');
+  assert.equal(mergeCall!.args[index + 1], 'abc123');
+});
+
+test('mergePullRequest reports a merged PR accurately when gh pr merge fails', () => {
+  const openJson = JSON.stringify({
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve-20261227-12',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    baseRefOid: 'def456',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  });
+  const mergedJson = openJson.replace('"state":"OPEN"', '"state":"MERGED"').replace('"mergeCommit":null', '"mergeCommit":{"oid":"other999"}');
+  // Each mergePullRequest invocation gets its own view sequence: OPEN before
+  // the merge, MERGED after. assert.throws may invoke the function twice.
+  let mergeAttempts = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      const merged = mergeAttempts > 0;
+      return { status: 0, stdout: merged ? mergedJson : openJson, stderr: '' };
+    }
+    if (args[1] === 'merge') { mergeAttempts += 1; return { status: 1, stdout: '', stderr: 'gh: timed out talking to github.com' }; }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    (error: any) => {
+      assert.ok(error instanceof MergeNotCompletedError);
+      assert.match(error.message, /MERGED/);
+      assert.match(error.message, /other999/);
+      assert.equal(/left open|still open/i.test(error.message), false);
+      return true;
+    },
+  );
+  assert.ok(mergeAttempts >= 1);
+});
+
+test('mergePullRequest reports the stale head accurately when the merge fails after a head move', () => {
+  const base = {
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve-20261227-12',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    baseRefOid: 'def456',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  };
+  let mergeAttempts = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      const json = mergeAttempts > 0 ? { ...base, headRefOid: 'moved999' } : base;
+      return { status: 0, stdout: JSON.stringify(json), stderr: '' };
+    }
+    if (args[1] === 'merge') { mergeAttempts += 1; return { status: 1, stdout: '', stderr: 'Head branch was modified' }; }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    (error: any) => {
+      assert.ok(error instanceof StalePrError);
+      assert.match(error.message, /moved999/);
+      assert.match(error.message, /OPEN/);
+      return true;
+    },
+  );
+});
+
+test('mergePullRequest keeps the merge error when the post-merge view cannot be read', () => {
+  const base = {
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve-20261227-12',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    baseRefOid: 'def456',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  };
+  let viewCount = 0;
+  const { runner } = fakeRunner((cmd, args) => {
+    if (args[1] === 'view') {
+      viewCount += 1;
+      if (viewCount === 1) return { status: 0, stdout: JSON.stringify(base), stderr: '' };
+      return { status: 1, stdout: '', stderr: 'HTTP 503' };
+    }
+    if (args[1] === 'merge') return { status: 1, stdout: '', stderr: 'merge rejected' };
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.throws(
+    () => mergePullRequest('lqvp/mugi-misskey', 63, { head: 'abc123', base: 'def456' }, runner),
+    (error: any) => {
+      assert.ok(error instanceof MergeNotCompletedError);
+      assert.match(error.message, /merge rejected/);
+      assert.match(error.message, /could not re-read/i);
+      return true;
+    },
+  );
 });
