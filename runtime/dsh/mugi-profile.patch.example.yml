@@ -256,6 +256,9 @@
               medium: medium
               high: high
               xhigh: xhigh
+          - id: glm-5.3
+            name: glm-5.3
+            contextWindow: 200000
 - insert:
     - id: llm-pi-ai-fireworks-glm
       name: '@deepseek-ai/dsh-llm-pi-ai/provider'
@@ -297,6 +300,10 @@
             model: sarashina3.2v-nano-thinking
           - provider: fireworks-glm
             model: accounts/fireworks/models/glm-5p3
+          - provider: tokenharbor
+            model: glm-5.3
+          - provider: tokenharbor
+            model: deepseek-v4.1-flash-1214
           - provider: fireworks-1214
             model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
 - id: tool-subagent

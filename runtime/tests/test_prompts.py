@@ -104,6 +104,8 @@ class PromptTests(unittest.TestCase):
         self.assertIn("reply subagent", prompt)
         self.assertIn("provider `fireworks-glm`", prompt)
         self.assertIn("model `accounts/fireworks/models/glm-5p3`", prompt)
+        self.assertIn("provider `tokenharbor`", prompt)
+        self.assertIn("model `glm-5.3`", prompt)
         self.assertNotIn("reasoning_effort", prompt)
         self.assertIn("emotionally expressive Japanese voice", prompt)
         self.assertIn("show natural feelings", prompt)

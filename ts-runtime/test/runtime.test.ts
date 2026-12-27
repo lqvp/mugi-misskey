@@ -341,6 +341,13 @@ test('prompts include PowerContext read-only guidance', () => {
   assert.match(memoryOrganize, /Do not modify PowerContext memories/);
 });
 
+test('prompts include the tokenharbor GLM reply fallback', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-25T00:00:00+09:00');
+    assert.match(prompt, /provider `tokenharbor` and model `glm-5\.3`/);
+  }
+});
+
 test('prompts describe the Kagi-first search chain', () => {
   for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
     const prompt = prompts.build(kind, { items: [] }, '2026-12-25T00:00:00+09:00');
