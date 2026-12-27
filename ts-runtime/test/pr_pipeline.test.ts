@@ -366,6 +366,52 @@ test('getPullRequest runs gh pr view with the expected JSON fields', () => {
   assert.match(calls[0].args.join(' '), /headRefOid/);
 });
 
+test('getPullRequest falls back when gh rejects baseRefOid', () => {
+  const legacyPr = {
+    number: 63,
+    url: 'https://github.com/lqvp/mugi-misskey/pull/63',
+    title: 'feat(runtime): demo',
+    body: 'body',
+    headRefName: 'chore/self-improve',
+    headRefOid: 'abc123',
+    baseRefName: 'main',
+    state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    isDraft: false,
+    files: [{ path: 'docs/x.md', additions: 1, deletions: 0 }],
+    mergeCommit: null,
+  };
+  const { runner, calls } = fakeRunner((cmd, args) => {
+    if (cmd === 'gh' && args[1] === 'view' && args.join(' ').includes('baseRefOid')) {
+      return { status: 1, stdout: '', stderr: 'Unknown JSON field: "baseRefOid"' };
+    }
+    if (cmd === 'gh' && args[1] === 'view') {
+      return { status: 0, stdout: JSON.stringify(legacyPr), stderr: '' };
+    }
+    if (cmd === 'gh' && args[0] === 'api') {
+      assert.equal(args[1], 'repos/lqvp/mugi-misskey/git/ref/heads/main');
+      return { status: 0, stdout: JSON.stringify({ object: { sha: 'refsha123' } }), stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  const pr = getPullRequest('lqvp/mugi-misskey', 63, runner);
+  assert.equal(pr.baseRefOid, 'refsha123');
+  assert.equal(pr.headRefOid, 'abc123');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].cmd, 'gh');
+  assert.equal(calls[1].cmd, 'gh');
+  assert.equal(calls[1].args[0], 'pr');
+  assert.equal(calls[1].args[1], 'view');
+  assert.equal(calls[2].args[0], 'api');
+  assert.equal(calls[2].args[1], 'repos/lqvp/mugi-misskey/git/ref/heads/main');
+});
+
+test('getPullRequest propagates gh errors unrelated to baseRefOid', () => {
+  const { runner } = fakeRunner(() => ({ status: 1, stdout: '', stderr: 'HTTP 500: Server Error' }));
+  assert.throws(() => getPullRequest('lqvp/mugi-misskey', 63, runner), /gh pr view failed: HTTP 500/);
+});
+
 test('listChecks runs gh pr checks and parses the result', () => {
   const { runner, calls } = fakeRunner(() => ({
     status: 0,
@@ -377,6 +423,35 @@ test('listChecks runs gh pr checks and parses the result', () => {
   assert.equal(calls[0].args[0], 'pr');
   assert.equal(calls[0].args[1], 'checks');
   assert.ok(calls[0].args.includes('--json'));
+});
+
+test('listChecks falls back to statusCheckRollup when gh has no --json flag', () => {
+  const rollup = {
+    statusCheckRollup: [
+      { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { __typename: 'CheckRun', name: 'runtime-ts', status: 'IN_PROGRESS', conclusion: null },
+      { __typename: 'StatusContext', context: 'secrets', state: 'SUCCESS' },
+      { __typename: 'CheckRun', name: 'CodeRabbit', status: 'COMPLETED', conclusion: 'FAILURE' },
+    ],
+  };
+  const { runner, calls } = fakeRunner((cmd, args) => {
+    if (cmd === 'gh' && args[1] === 'checks') {
+      return { status: 1, stdout: '', stderr: 'unknown flag: --json\n\nUsage: gh pr checks ...' };
+    }
+    if (cmd === 'gh' && args[1] === 'view' && args.includes('statusCheckRollup')) {
+      return { status: 0, stdout: JSON.stringify(rollup), stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  const checks = listChecks('lqvp/mugi-misskey', 63, runner);
+  assert.equal(checks.length, 4);
+  assert.deepEqual(checks[0], { name: 'test', state: 'SUCCESS', bucket: 'pass' });
+  assert.deepEqual(checks[1], { name: 'runtime-ts', state: 'IN_PROGRESS', bucket: 'pending' });
+  assert.deepEqual(checks[2], { name: 'secrets', state: 'SUCCESS', bucket: 'pass' });
+  assert.deepEqual(checks[3], { name: 'CodeRabbit', state: 'FAILURE', bucket: 'fail' });
+  assert.equal(calls[1].args[0], 'pr');
+  assert.equal(calls[1].args[1], 'view');
+  assert.ok(calls[1].args.includes('statusCheckRollup'));
 });
 
 test('listChecks parses valid JSON even when gh pr checks exits non-zero', () => {

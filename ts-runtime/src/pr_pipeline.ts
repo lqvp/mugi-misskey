@@ -40,6 +40,7 @@ export class ChecksFailedError extends Error {}
 export class ChecksTimeoutError extends Error {}
 
 const PR_FIELDS = 'number,url,title,body,headRefName,headRefOid,baseRefName,baseRefOid,state,mergeable,mergeStateStatus,isDraft,files,mergeCommit';
+const LEGACY_PR_FIELDS = PR_FIELDS.split(',').filter((field) => field !== 'baseRefOid').join(',');
 const CHECK_FIELDS = 'name,state,bucket';
 
 function escapeRegExp(value: string): string {
@@ -147,6 +148,30 @@ export function parsePrInfo(jsonText: string): PrInfo {
 
 export function parseChecks(jsonText: string): PrCheck[] {
   return JSON.parse(jsonText) as PrCheck[];
+}
+
+export function parseStatusCheckRollup(jsonText: string): PrCheck[] {
+  const data = JSON.parse(jsonText);
+  const entries: any[] = Array.isArray(data?.statusCheckRollup) ? data.statusCheckRollup : [];
+  return entries.map((entry) => {
+    if (entry && typeof entry.name === 'string') {
+      const status = typeof entry.status === 'string' ? entry.status : '';
+      const conclusion = typeof entry.conclusion === 'string' ? entry.conclusion : '';
+      const state = conclusion || status || 'UNKNOWN';
+      let bucket = 'pending';
+      if (conclusion === 'SUCCESS') bucket = 'pass';
+      else if (conclusion) bucket = 'fail';
+      return { name: entry.name, state, bucket };
+    }
+    if (entry && typeof entry.context === 'string') {
+      const state = typeof entry.state === 'string' ? entry.state : 'PENDING';
+      const bucket = state === 'SUCCESS'
+        ? 'pass'
+        : (state === 'PENDING' || state === 'EXPECTED' ? 'pending' : 'fail');
+      return { name: entry.context, state, bucket };
+    }
+    return { name: String(entry?.name ?? entry?.context ?? 'unknown'), state: 'UNKNOWN', bucket: 'fail' };
+  });
 }
 
 export function evaluateChecks(
@@ -362,8 +387,34 @@ function requireOk(result: { status: number; stdout: string; stderr: string }, w
 
 export function getPullRequest(repo: string, number: number, runner: CommandRunner = runCommand): PrInfo {
   const result = runGh(runner, ['pr', 'view', String(number), '--repo', repo, '--json', PR_FIELDS]);
-  requireOk(result, 'gh pr view');
-  return parsePrInfo(result.stdout);
+  if (result.status === 0) return parsePrInfo(result.stdout);
+  const detail = (result.stderr || result.stdout).trim() || `gh exited with ${result.status}`;
+  // gh 2.46 (the execution host) rejects baseRefOid as an unknown JSON field.
+  // Retry without it and pin the base branch's current tip from the API.
+  if (!/unknown json field: "baseRefOid"/i.test(detail)) {
+    throw new Error(`gh pr view failed: ${detail}`);
+  }
+  const legacy = runGh(runner, ['pr', 'view', String(number), '--repo', repo, '--json', LEGACY_PR_FIELDS]);
+  requireOk(legacy, 'gh pr view');
+  const data = JSON.parse(legacy.stdout);
+  const baseRefName = data?.baseRefName;
+  if (typeof baseRefName !== 'string' || !baseRefName) {
+    throw new Error('PR info missing field: baseRefName');
+  }
+  const ref = runGh(runner, ['api', `repos/${repo}/git/ref/heads/${baseRefName}`]);
+  requireOk(ref, 'gh api git ref');
+  let refData: any;
+  try {
+    refData = JSON.parse(ref.stdout);
+  } catch {
+    throw new Error('gh api git ref returned invalid JSON');
+  }
+  const sha = refData?.object?.sha;
+  if (typeof sha !== 'string' || !sha) {
+    throw new Error('gh api git ref response missing object.sha');
+  }
+  data.baseRefOid = sha;
+  return parsePrInfo(JSON.stringify(data));
 }
 
 export function listChecks(repo: string, number: number, runner: CommandRunner = runCommand): PrCheck[] {
@@ -380,6 +431,14 @@ export function listChecks(repo: string, number: number, runner: CommandRunner =
     }
   }
   const detail = (result.stderr || result.stdout).trim() || `gh exited with ${result.status}`;
+  // gh 2.46 has no `gh pr checks --json`; use the PR statusCheckRollup instead.
+  if (/unknown flag: --json/i.test(detail)) {
+    const rollup = runGh(runner, ['pr', 'view', String(number), '--repo', repo, '--json', 'statusCheckRollup']);
+    requireOk(rollup, 'gh pr view statusCheckRollup');
+    const rollupStdout = rollup.stdout.trim();
+    if (!rollupStdout) throw new Error('gh pr view statusCheckRollup failed: empty output');
+    return parseStatusCheckRollup(rollupStdout);
+  }
   throw new Error(`gh pr checks failed: ${detail}`);
 }
 
