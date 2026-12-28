@@ -55,6 +55,29 @@ def _session_key(job: dict[str, Any]) -> str | None:
     return None
 
 
+_OWNER_CONVERSATION_KINDS = {"webhook", "notify", "notify-thread"}
+
+
+def _is_owner_conversation(job: dict[str, Any]) -> bool:
+    if not isinstance(job, dict) or job.get("kind") not in _OWNER_CONVERSATION_KINDS:
+        return False
+    owner_id = getattr(config, "OWNER_ID", "")
+    if not owner_id or owner_id == "owner_id_placeholder":
+        return False
+    payload = job.get("payload")
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        if item.get("actor_id") != owner_id:
+            return False
+        if item.get("actor_host") not in (None, ""):
+            return False
+    return True
+
+
 def _lane_config(job: dict[str, Any]) -> dict[str, Any]:
     kind = job.get("kind")
     if kind == "self-improve":
@@ -79,7 +102,7 @@ def _lane_config(job: dict[str, Any]) -> dict[str, Any]:
         }
     return {
         "workspace": config.MEMORY_DIR,
-        "add_dirs": None,
+        "add_dirs": config.HARNESS_DIRS if _is_owner_conversation(job) else (),
         "memory_dir": config.MEMORY_DIR,
         "maintenance": False,
         "fresh": False,

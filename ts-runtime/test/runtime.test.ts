@@ -273,10 +273,17 @@ test('worker dry-run marks a job done without DSH', async () => {
   db.close();
 });
 
-test('normal jobs do not receive harness write dirs', () => {
-  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
-    assert.deepEqual(worker.laneConfig({ kind }).addDirs, []);
+test('only owner conversation jobs receive harness write dirs', () => {
+  const ownerItem = { type: 'mention', note_id: 'n1', actor_id: 'owner', actor_host: null };
+  const otherItem = { type: 'mention', note_id: 'n2', actor_id: 'actor1', actor_host: null };
+  for (const kind of ['webhook', 'notify', 'notify-thread']) {
+    assert.deepEqual(worker.laneConfig({ kind, payload: { items: [ownerItem] } }).addDirs, config.HARNESS_DIRS);
   }
+  assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [otherItem] } }).addDirs, []);
+  assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [ownerItem, otherItem] } }).addDirs, []);
+  assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [] } }).addDirs, []);
+  assert.deepEqual(worker.laneConfig({ kind: 'wander', payload: { items: [ownerItem] } }).addDirs, []);
+  assert.deepEqual(worker.laneConfig({ kind: 'webhook' }).addDirs, []);
   assert.deepEqual(worker.laneConfig({ kind: 'self-improve' }).addDirs, [config.MEMORY_DIR]);
   assert.deepEqual(worker.laneConfig({ kind: 'memory-organize' }).addDirs, []);
 

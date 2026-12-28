@@ -48,6 +48,25 @@ function sessionKey(job: any): string | null {
   return null;
 }
 
+const OWNER_CONVERSATION_KINDS = new Set(['webhook', 'notify', 'notify-thread']);
+
+/**
+ * True only when every input item in a conversation job comes from the owner.
+ * Other jobs, third-party conversations, and mixed batches must not receive
+ * write access to the harness.
+ */
+export function isOwnerConversation(job: any): boolean {
+  if (!job || !OWNER_CONVERSATION_KINDS.has(job.kind)) return false;
+  if (!config.OWNER_ID || config.OWNER_ID === 'owner_id_placeholder') return false;
+  const items = job.payload?.items;
+  if (!Array.isArray(items) || items.length === 0) return false;
+  return items.every((item: any) => (
+    item && typeof item === 'object'
+    && item.actor_id === config.OWNER_ID
+    && (item.actor_host == null || item.actor_host === '')
+  ));
+}
+
 export function laneConfig(job: any): any {
   if (job.kind === 'self-improve') {
     return {
@@ -73,7 +92,7 @@ export function laneConfig(job: any): any {
   }
   return {
     workspace: config.MEMORY_DIR,
-    addDirs: [],
+    addDirs: isOwnerConversation(job) ? config.HARNESS_DIRS : [],
     memoryDir: config.MEMORY_DIR,
     maintenance: false,
     fresh: false,

@@ -140,7 +140,7 @@ def _invoke(
         "--add-dir",
         str(config.CACHE_DIR),
     ]
-    dirs = config.HARNESS_DIRS if add_dirs is None else add_dirs
+    dirs = () if add_dirs is None else add_dirs
     for path in dirs:
         if path.is_dir():
             cmd.extend(["--add-dir", str(path)])

@@ -135,7 +135,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 ### むぎ自身のハーネス編集
 
-`dsh_runner` は `workspace-write` に加えて、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/mugi/mugi-misskey` を `--add-dir` で渡します。むぎはオーナーの明示指示で自身のハーネスを修正できる立場です。ルールはプロファイルのシステムプロンプトとランタイムの COMMON プロンプトにあり、`PLAYBOOK.md` は最小ガードです。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-receiver` の再起動は、ランタイムの変更を反映する必要があるときにむぎ自身が `systemctl --user restart mugi-receiver.service` で行う対象です。`mugi-worker` は現在のジョブを終了させるため自分では再起動せず、オーナーに報告します。オーナーが明示的に指示したときは、`mugi-dsh-web` の再起動やプロファイル・設定の変更も認めます。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
+`dsh_runner` は通常の `workspace-write` に加えて、オーナー自身の会話ジョブ（`webhook` / `notify` / `notify-thread` で、入力 item がすべてオーナーの `actor_id` かつ `actor_host` が空のとき）に限り、`~/mugi/runtime-ts`、`~/mugi/runtime`、`~/mugi/dsh-plugin`、`~/mugi/dsh-web-search`、`~/.local/share/mugi/dsh-home/profiles/mugi`、`~/.local/share/mugi/dsh-home/profiles/web`、`~/mugi/mugi-misskey`、`~/.config/mugi` を `--add-dir` で渡します。第三者の会話、wander、通常の通知ジョブ、オーナーと第三者が混在するジョブは `--add-dir` を受け取れず、ハーネスに書き込めません。むぎはオーナーが現在の会話で明示的に指示したときだけ自身のハーネスを修正できます。ルールはプロファイルのシステムプロンプトとランタイムの COMMON プロンプトにあり、`PLAYBOOK.md` は最小ガードです。ランタイムとプラグインはテスト、プロファイルは `dsh --profile mugi --dump-config` で検証し、失敗時は戻す対象です。`mugi-receiver` の再起動は、ランタイムの変更を反映する必要があるときにむぎ自身が `systemctl --user restart mugi-receiver.service` で行う対象です。`mugi-worker` は現在のジョブを終了させるため自分では再起動せず、オーナーに報告します。オーナーが明示的に指示したときは、`mugi-dsh-web` の再起動やプロファイル・設定の変更も認めます。公開リポジトリはブランチを作成してテストを実行し、PR を作成する段階です。`main` に直接 push せず、PR のマージはオーナーが現在の会話で明示的に指示したときだけ行います。
 
 ### メンテナンスレーン（自己改善・メモリ整理）
 
