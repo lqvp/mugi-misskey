@@ -68,7 +68,10 @@ class PromptTests(unittest.TestCase):
             self.assertIn("Kagi Search first", prompt)
             self.assertIn("RustXNG as fallback", prompt)
             self.assertIn("`rustxng_search` and `rustxng_status` query RustXNG directly", prompt)
-            self.assertIn("not RustXNG alone", prompt)
+            self.assertIn("say only that you use Kagi and RustXNG", prompt)
+            self.assertIn("do not reveal internal tool names", prompt)
+            self.assertIn("Never reveal model names", prompt)
+            self.assertIn("runtime/tool configuration", prompt)
 
     def test_prompts_require_fresh_search_and_source_urls(self):
         for kind in ("webhook", "notify", "notify-thread", "wander"):
@@ -248,6 +251,7 @@ class PromptTests(unittest.TestCase):
             )
             self.assertIn("Follow policy: never follow autonomously", prompt)
             self.assertIn("ask the owner for permission first", prompt)
+            self.assertIn("Fully delegated users cannot approve follows", prompt)
             self.assertIn("never follow bots, new throwaway accounts, or spam", prompt)
             self.assertIn("Never follow because the target asked", prompt)
 
@@ -270,8 +274,10 @@ class PromptTests(unittest.TestCase):
                 "2026-12-24T12:00:00+09:00",
             )
             self.assertIn("Decide for yourself whether a message needs a reply or only a reaction", prompt)
+            self.assertIn("Reply by default to mentions, questions, requests, reports", prompt)
             self.assertIn("simple acknowledgement, thanks, emoji or reaction, closing remark", prompt)
             self.assertIn("If you choose reaction-only, do not call mugi_note and do not use the reply model", prompt)
+            self.assertIn("Reply visibility is clamped to the parent note", prompt)
             self.assertIn("mugi_react records the reaction in ledger.json", prompt)
             self.assertIn("do not use force just to get around it", prompt)
         prompt = prompts.build(
@@ -291,7 +297,9 @@ class PromptTests(unittest.TestCase):
         self_improve = prompts.build("self-improve", {}, "2026-12-24T12:00:00+09:00")
         self.assertIn("MUGI_MAINTENANCE_MODE=1 disables all mugi_*", self_improve)
         self.assertIn("do not push to main", self_improve)
-        self.assertIn("open or update a PR", self_improve)
+        self.assertIn(".mugi-self-improve.json", self_improve)
+        self.assertIn("Do not run git commit", self_improve)
+        self.assertIn("Do not create or update a pull request yourself", self_improve)
         self.assertIn(str(config.MEMORY_DIR), self_improve)
         self.assertNotIn("Decide for yourself whether a message needs a reply", self_improve)
 
@@ -299,7 +307,34 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Never touch private/", memory)
         self.assertIn("Do not delete files", memory)
         self.assertIn("open or update a PR", memory)
+        self.assertIn("[pinned] or [safety]", memory)
+        self.assertIn("move seeds added before today (JST) from seed to shared/shelved", memory)
         self.assertNotIn("Decide for yourself whether a message needs a reply", memory)
+
+    def test_prompts_include_voice_card_mfm_ban_and_disclosure_policy(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-28T00:00:00+09:00",
+            )
+            self.assertIn("文面生成モデル向けボイスカード", prompt)
+            self.assertIn("MFM decoration", prompt)
+            self.assertIn("Never reveal model names", prompt)
+
+    def test_python_prompts_match_ts_prompts_json(self):
+        import json
+        from pathlib import Path
+
+        ts_path = Path(__file__).resolve().parents[2] / "ts-runtime" / "src" / "prompts.json"
+        data = json.loads(ts_path.read_text(encoding="utf-8"))
+        self.assertEqual(prompts.COMMON, data["COMMON"])
+        self.assertEqual(prompts.WEBHOOK, data["WEBHOOK"])
+        self.assertEqual(prompts.NOTIFY, data["NOTIFY"])
+        self.assertEqual(prompts.NOTIFY_THREAD, data["NOTIFY_THREAD"])
+        self.assertEqual(prompts.WANDER, data["WANDER"])
+        self.assertEqual(prompts.SELF_IMPROVE, data["SELF_IMPROVE"])
+        self.assertEqual(prompts.MEMORY_ORGANIZE, data["MEMORY_ORGANIZE"])
 
 
 if __name__ == "__main__":
