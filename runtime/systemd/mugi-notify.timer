@@ -1,0 +1,10 @@
+[Unit]
+Description=Run mugi notification check every hour (the script picks 6-hour slots)
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+Unit=mugi-notify.service
+
+[Install]
+WantedBy=timers.target

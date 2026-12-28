@@ -1,0 +1,9 @@
+[Unit]
+Description=mugi hourly home timeline wander enqueue
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/mugi/runtime
+Environment=PYTHONPATH=%h/mugi/runtime
+ExecStart=/usr/bin/python3 -m mugi_runtime.cli wander

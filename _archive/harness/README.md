@@ -2,6 +2,8 @@
 
 Bot が自分の Misskey アカウントを操作するための CLI です。Python 標準ライブラリだけで動くので、インストールは要りません。
 
+DSH の `mugi` プロファイルでは、`plugin/` の DSH プラグインが提供する `mugi_*` ツールを使います。この `mk.py` はプラグインを入れられない環境や保守作業のためのフォールバックです。
+
 ## 使い方
 
 トークンはファイルに書かず、exec の `env` でシークレットを渡します。
@@ -42,7 +44,7 @@ exec(command="python3 <MEMORY>/files/misskey-harness/mk.py me",
 
 `ack` と `note --reply` の対象は、運用者か相互フォローの相手に限ります。`--force` は相互フォローの確認を省き、`note --reply` では重複チェックも省きます。`api` は任意 endpoint を呼べる保守用の逃げ道です。どちらもガードを越える手段なので、通常の通知処理や他者の文章をきっかけにした操作では使わず、運用者が明示した保守作業に限ります。
 
-巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は重複や連投を防ぐため履歴を `ledger.json` に記録し、`note --reply` は運用者以外への返信を `pending_replies` にも残します。`ack` は受信直後の応答確認用で、`ledger.json` には記録しません。詳しくは[交流ルール](../social/PLAYBOOK.md)を参照してください。
+巡回には `tl home` を使い、ほかのタイムラインは読みません。`note --reply` と `react` は重複や連投を防ぐため履歴を `ledger.json` に記録し、`note --reply` は運用者以外への返信を `pending_replies` にも残します。`ack` は受信直後の応答確認用で、`ledger.json` には記録しません。詳しくは[交流ルール](../../social/PLAYBOOK.md)を参照してください。
 
 ## 注意
 

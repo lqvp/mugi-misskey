@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "むぎストリーム",
+    "description": "DSH Web ホストで Misskey の通知ストリームを受信し、むぎのランタイムへ投入します。"
+  }
+}

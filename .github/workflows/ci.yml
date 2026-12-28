@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, main]
   pull_request:
 
 permissions:
@@ -20,10 +20,27 @@ jobs:
         with:
           node-version: "20"
       - run: python -m unittest discover -s tests -v
-      - run: python harness/mk.py --help
-      - run: node --check relay/worker.js
-      - run: node --test test/
-        working-directory: relay
+        working-directory: runtime
+        env:
+          PYTHONPATH: .
+      - run: node --test test/*.test.js
+        working-directory: plugin
+      - run: node --test test/*.test.js
+        working-directory: scheduler-plugin
+      - run: node --test test/*.test.js
+        working-directory: stream-plugin
+      - run: node --test test/*.test.js
+        working-directory: mugi-preset
+
+  runtime-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: node --test test/*.test.ts
+        working-directory: ts-runtime
 
   secrets:
     runs-on: ubuntu-latest

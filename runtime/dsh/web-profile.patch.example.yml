@@ -1,0 +1,214 @@
+- id: agent-default-model
+  config:
+    provider: fireworks-1214
+    model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+    reasoningEffort: max
+- id: llm-pi-ai
+  config:
+    providers:
+      fireworks-1214:
+        apiKeyEnv: FIREWORKS_API_KEY
+        api: anthropic-messages
+        baseURL: https://api.fireworks.ai/inference
+        compat:
+          allowEmptySignature: true
+          supportsEagerToolInputStreaming: false
+          supportsCacheControlOnTools: false
+          supportsLongCacheRetention: false
+          forceAdaptiveThinking: true
+        models:
+          - id: accounts/fireworks/models/deepseek-v4p1-flash-1214
+            name: DeepSeek V4.1 Flash 1214
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+          - id: accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex
+            name: DeepSeek V4.1 Flash 1214 Flex
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+          - id: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+            name: DeepSeek V4.1 Flash 1214 Ultra-fast
+            contextWindow: 1048576
+            maxTokens: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': none
+              low: low
+              medium: medium
+              high: high
+              max: max
+- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 3080
+    compression: gzip
+    compressionLevel: 1
+    compressionThresholdBytes: 1024
+- id: web-runtime
+  config:
+    openBrowser: false
+    printUrl: true
+    publicUrl: https://dsh.example.com/
+    surfaceContext: true
+- id: connection
+  config:
+    trustedHosts:
+      - dsh.example.com
+      - 127.0.0.1:3080
+      - localhost:3080
+    cookieMaxAgeDays: 3650
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
+- id: hmr
+  disabled: false
+  config:
+    root:
+      - /home/mugi/mugi-misskey/scheduler-plugin
+      - /home/mugi/mugi-misskey/stream-plugin
+
+- insert:
+    - id: llm-pi-ai-sarashina
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: sarashina
+        displayName: Sarashina (SB Intuitions)
+        apiKeyEnv: SARASHINA_API_KEY
+        api: openai-completions
+        baseURL: https://api.sarashina.ai/v1
+        defaultContextWindow: 128000
+        defaultMaxTokens: 32768
+        compat:
+          maxTokensField: max_completion_tokens
+          supportsDeveloperRole: false
+          supportsStore: false
+          supportsStrictMode: false
+          supportsUsageInStreaming: true
+          supportsReasoningEffort: true
+          requiresReasoningContentOnAssistantMessages: true
+        models:
+          - id: sarashina3.2-mini-thinking
+            name: Sarashina 3.2 mini thinking
+            contextWindow: 131072
+            maxTokens: 32768
+            input:
+              - text
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: sarashina3-nano
+            name: Sarashina 3 nano
+            contextWindow: 131072
+            maxTokens: 8000
+            input:
+              - text
+            reasoningEfforts: false
+          - id: sarashina3.2v-nano-thinking
+            name: Sarashina 3.2v nano thinking
+            contextWindow: 32768
+            maxTokens: 32768
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+- id: subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: sarashina
+        model: sarashina3.2-mini-thinking
+      - provider: sarashina
+        model: sarashina3-nano
+      - provider: sarashina
+        model: sarashina3.2v-nano-thinking
+      - provider: fireworks-1214
+        model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+
+- id: dsh-rustxng
+  config:
+    enabled: true
+    timeoutMs: 20000
+    defaultLimit: 12
+    language: ""
+    timeRange: ""
+    safeSearch: -1
+    categories: []
+    exposeTools: true
+    webSearch:
+      enabled: true
+      autoSelect: false
+    webFetch:
+      enabled: false
+      autoSelect: false
+    autoStart:
+      binaryPath: ""
+      download: false
+      enabled: false
+      idleMinutes: 60
+    debug: false
+    baseUrl: http://rustxng.example.com:29483
+- id: dsh-web-search
+  config:
+    enabled: true
+    debug: false
+    kagi:
+      apiKeyEnv: KAGI_SEARCH_API_KEY
+      baseUrl: https://kagi.com/api/v1
+      timeoutMs: 20000
+      safeSearch: true
+      region: ""
+    rustxng:
+      baseUrl: http://rustxng.example.com:29483
+      timeoutMs: 8000
+      language: ""
+      timeRange: ""
+      safeSearch: -1
+      categories: []
+    chain:
+      order: kagi,rustxng
+      minResults: 3
+      promoteOnError: true
+      promoteOnEmpty: true
+      totalTimeoutMs: 30000
+- id: web
+  config:
+    searchProvider: chain
+    fetchProvider: http
+- insert:
+    - id: browser-use
+      name: '@deepseek-ai/dsh-browser-use'
+    - id: browser-use-playwright-mcp
+      name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'
+      config:
+        mode: launch
+        headless: true
+
+- id: powercontext-dsh
+  name: powercontext-dsh
+  config:
+    baseUrl: http://127.0.0.1:8000
+    ownerLocal: true
