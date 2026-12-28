@@ -42,6 +42,41 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker._session_key({"kind": "notify", "payload": {"slot": "x"}}))
         self.assertIsNone(worker._session_key({"kind": "wander", "payload": {"items": [{}]}}))
 
+    def test_only_owner_conversation_jobs_receive_harness_dirs(self):
+        owner_item = {"actor_id": "owner1", "actor_host": None}
+        other_item = {"actor_id": "other", "actor_host": None}
+        with mock.patch.object(config, "OWNER_ID", "owner1"):
+            for kind in ("webhook", "notify", "notify-thread"):
+                lane = worker._lane_config({"kind": kind, "payload": {"items": [owner_item]}})
+                self.assertEqual(lane["add_dirs"], config.HARNESS_DIRS)
+            self.assertEqual(
+                worker._lane_config({"kind": "webhook", "payload": {"items": [other_item]}})["add_dirs"],
+                (),
+            )
+            self.assertEqual(
+                worker._lane_config(
+                    {"kind": "webhook", "payload": {"items": [{**owner_item, "actor_host": "remote.example"}]}}
+                )["add_dirs"],
+                (),
+            )
+            self.assertEqual(
+                worker._lane_config({"kind": "webhook", "payload": {"items": [owner_item, other_item]}})["add_dirs"],
+                (),
+            )
+            self.assertEqual(
+                worker._lane_config({"kind": "wander", "payload": {"items": [owner_item]}})["add_dirs"],
+                (),
+            )
+            self.assertEqual(
+                worker._lane_config({"kind": "webhook", "payload": {"items": []}})["add_dirs"],
+                (),
+            )
+        with mock.patch.object(config, "OWNER_ID", "owner_id_placeholder"):
+            self.assertEqual(
+                worker._lane_config({"kind": "webhook", "payload": {"items": [{"actor_id": "owner_id_placeholder"}]}})["add_dirs"],
+                (),
+            )
+
     def test_specified_webhook_skips_llm_and_ack(self):
         store = FakeJobStore()
         job = {

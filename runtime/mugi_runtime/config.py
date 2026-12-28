@@ -33,14 +33,26 @@ for _name in ("dsh.env", "misskey.env", "runtime.env", "gate.env"):
     _load_env_file(ENV_DIR / _name)
 
 RUNTIME_DIR = Path(os.environ.get("MUGI_RUNTIME_DIR", HOME / "mugi/runtime"))
+TS_RUNTIME_DIR = Path(os.environ.get("MUGI_RUNTIME_TS_DIR", HOME / "mugi/runtime-ts"))
 MEMORY_DIR = Path(os.environ.get("MUGI_MEMORY_DIR", HOME / "mugi/mugi-memory"))
 MISSKEY_REPO_DIR = Path(os.environ.get("MUGI_MISSKEY_DIR", HOME / "mugi/mugi-misskey"))
 PLUGIN_DIR = Path(os.environ.get("MUGI_PLUGIN_DIR", HOME / "mugi/dsh-plugin"))
 DSH_HOME = Path(os.environ.get("DSH_HOME", HOME / ".local/share/mugi/dsh-home"))
 DSH_PROFILE = os.environ.get("MUGI_DSH_PROFILE", "mugi")
 DSH_PROFILE_DIR = DSH_HOME / "profiles" / DSH_PROFILE
+DSH_WEB_PROFILE_DIR = DSH_HOME / "profiles" / "web"
+DSH_WEB_SEARCH_DIR = Path(os.environ.get("MUGI_WEB_SEARCH_DIR", HOME / "mugi/dsh-web-search"))
 DSH_BIN = Path(os.environ.get("MUGI_DSH_BIN", HOME / ".local/bin/dsh"))
-HARNESS_DIRS = (RUNTIME_DIR, PLUGIN_DIR, DSH_PROFILE_DIR, MISSKEY_REPO_DIR)
+HARNESS_DIRS = (
+    TS_RUNTIME_DIR,
+    RUNTIME_DIR,
+    PLUGIN_DIR,
+    DSH_PROFILE_DIR,
+    DSH_WEB_PROFILE_DIR,
+    MISSKEY_REPO_DIR,
+    DSH_WEB_SEARCH_DIR,
+    ENV_DIR,
+)
 WORKTREE_DIR = Path(os.environ.get("MUGI_WORKTREE_DIR", HOME / "mugi/worktrees"))
 SELF_IMPROVE_WORKSPACE = Path(
     os.environ.get(

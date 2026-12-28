@@ -65,8 +65,19 @@ export const PLUGIN_DIR = process.env.MUGI_PLUGIN_DIR || path.join(HOME, 'mugi/d
 export const DSH_HOME = process.env.DSH_HOME || path.join(HOME, '.local/share/mugi/dsh-home');
 export const DSH_PROFILE = process.env.MUGI_DSH_PROFILE || 'mugi';
 export const DSH_PROFILE_DIR = path.join(DSH_HOME, 'profiles', DSH_PROFILE);
+export const DSH_WEB_PROFILE_DIR = path.join(DSH_HOME, 'profiles', 'web');
 export const DSH_BIN = process.env.MUGI_DSH_BIN || path.join(HOME, '.local/bin/dsh');
-export const HARNESS_DIRS = [runtimeRoot, RUNTIME_DIR, PLUGIN_DIR, DSH_PROFILE_DIR, MISSKEY_REPO_DIR];
+export const DSH_WEB_SEARCH_DIR = process.env.MUGI_WEB_SEARCH_DIR || path.join(HOME, 'mugi/dsh-web-search');
+export const HARNESS_DIRS = [
+  runtimeRoot,
+  RUNTIME_DIR,
+  PLUGIN_DIR,
+  DSH_PROFILE_DIR,
+  DSH_WEB_PROFILE_DIR,
+  MISSKEY_REPO_DIR,
+  DSH_WEB_SEARCH_DIR,
+  ENV_DIR,
+];
 export const WORKTREE_DIR = process.env.MUGI_WORKTREE_DIR || path.join(HOME, 'mugi/worktrees');
 export const SELF_IMPROVE_WORKSPACE = process.env.MUGI_SELF_IMPROVE_WORKSPACE || path.join(WORKTREE_DIR, 'mugi-misskey-self-improve');
 export const MEMORY_ORGANIZE_WORKSPACE = process.env.MUGI_MEMORY_ORGANIZE_WORKSPACE || path.join(WORKTREE_DIR, 'mugi-memory-organize');

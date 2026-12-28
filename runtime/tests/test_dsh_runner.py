@@ -161,7 +161,7 @@ class DshRunnerTests(unittest.TestCase):
         harness.mkdir()
         missing = Path(self.tmp.name) / "missing"
         with mock.patch.object(config, "HARNESS_DIRS", (harness, missing)):
-            dsh_runner.run_agent("hello", dry_run=False)
+            dsh_runner.run_agent("hello", dry_run=False, add_dirs=config.HARNESS_DIRS)
         calls = self._argv_calls()
         self.assertEqual(len(calls), 1)
         args = calls[0]
@@ -169,6 +169,15 @@ class DshRunnerTests(unittest.TestCase):
         self.assertIn(str(config.CACHE_DIR), dirs)
         self.assertIn(str(harness), dirs)
         self.assertNotIn(str(missing), dirs)
+
+    def test_harness_dirs_are_not_added_by_default(self):
+        harness = Path(self.tmp.name) / "harness"
+        harness.mkdir()
+        with mock.patch.object(config, "HARNESS_DIRS", (harness,)):
+            dsh_runner.run_agent("hello", dry_run=False)
+        args = self._argv_calls()[0]
+        dirs = [args[i + 1] for i, value in enumerate(args) if value == "--add-dir"]
+        self.assertNotIn(str(harness), dirs)
 
     def test_maintenance_lane_uses_its_workspace_and_environment(self):
         workspace = Path(self.tmp.name) / "maintenance"
