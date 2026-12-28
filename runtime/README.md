@@ -141,7 +141,7 @@ webhook のプロンプトは返信直前に `mugi_notifs`（limit 30）と `mug
 
 ## むぎ自身のハーネス編集
 
-`mugi` プロファイルの DSH 実行は、通常の `workspace-write` に加えて、オーナー自身の会話ジョブ（入力 item がすべてオーナー由来の `webhook` / `notify` / `notify-thread`）に限り、次のディレクトリを `--add-dir` で書き込み可能にしています。第三者の会話、wander、オーナーと第三者が混在するジョブでは追加されません。
+`mugi` プロファイルの DSH 実行は、通常の `workspace-write` に加えて、オーナー自身の会話ジョブ（入力 item がすべてオーナーの `actor_id` かつ `actor_host` が空の `webhook` / `notify` / `notify-thread`）に限り、次のディレクトリを `--add-dir` で書き込み可能にしています。第三者の会話、wander、オーナーと第三者が混在するジョブでは追加されません。
 
 - `~/mugi/runtime-ts`（TypeScript ランタイム）
 - `~/mugi/runtime`（Python フォールバックランタイムとテスト）

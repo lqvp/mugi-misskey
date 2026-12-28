@@ -54,6 +54,12 @@ class WorkerTests(unittest.TestCase):
                 (),
             )
             self.assertEqual(
+                worker._lane_config(
+                    {"kind": "webhook", "payload": {"items": [{**owner_item, "actor_host": "remote.example"}]}}
+                )["add_dirs"],
+                (),
+            )
+            self.assertEqual(
                 worker._lane_config({"kind": "webhook", "payload": {"items": [owner_item, other_item]}})["add_dirs"],
                 (),
             )
@@ -63,6 +69,11 @@ class WorkerTests(unittest.TestCase):
             )
             self.assertEqual(
                 worker._lane_config({"kind": "webhook", "payload": {"items": []}})["add_dirs"],
+                (),
+            )
+        with mock.patch.object(config, "OWNER_ID", "owner_id_placeholder"):
+            self.assertEqual(
+                worker._lane_config({"kind": "webhook", "payload": {"items": [{"actor_id": "owner_id_placeholder"}]}})["add_dirs"],
                 (),
             )
 

@@ -281,6 +281,10 @@ test('only owner conversation jobs receive harness write dirs', () => {
   }
   assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [otherItem] } }).addDirs, []);
   assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [ownerItem, otherItem] } }).addDirs, []);
+  assert.deepEqual(
+    worker.laneConfig({ kind: 'webhook', payload: { items: [{ ...ownerItem, actor_host: 'remote.example' }] } }).addDirs,
+    [],
+  );
   assert.deepEqual(worker.laneConfig({ kind: 'webhook', payload: { items: [] } }).addDirs, []);
   assert.deepEqual(worker.laneConfig({ kind: 'wander', payload: { items: [ownerItem] } }).addDirs, []);
   assert.deepEqual(worker.laneConfig({ kind: 'webhook' }).addDirs, []);
