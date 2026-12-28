@@ -609,7 +609,7 @@ export function createMisskeyClient(
     return user;
   }
 
-  async function checkPendingReplies({ hours = 12, signal } = {}) {
+  async function checkPendingReplies({ hours = 24, signal } = {}) {
     return withSocialLock(async () => {
       const value = await readLedgerRaw();
       const affinity = await readAffinityRaw();

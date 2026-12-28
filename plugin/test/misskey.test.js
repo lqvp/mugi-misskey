@@ -441,7 +441,7 @@ test('bumpAffinity with a non-negative delta clears unanswered state and resolve
   assert.equal(ledger.pending_replies[0].resolved, true);
 });
 
-test('checkPendingReplies defaults to a 12 hour threshold', async () => {
+test('checkPendingReplies defaults to a 24 hour threshold', async () => {
   const { client, socialDir } = await fixture({
     'notes/show': async ({ noteId }) => ({
       id: noteId,
@@ -456,8 +456,8 @@ test('checkPendingReplies defaults to a 12 hour threshold', async () => {
       replied: [],
       reactions: [],
       pending_replies: [
-        { note_id: 'old', acct: '@gina', t: (nowMs - 13 * 3600 * 1000) / 1000, resolved: false },
-        { note_id: 'new', acct: '@gina', t: (nowMs - 6 * 3600 * 1000) / 1000, resolved: false },
+        { note_id: 'old', acct: '@gina', t: (nowMs - 25 * 3600 * 1000) / 1000, resolved: false },
+        { note_id: 'new', acct: '@gina', t: (nowMs - 12 * 3600 * 1000) / 1000, resolved: false },
       ],
     }),
   );

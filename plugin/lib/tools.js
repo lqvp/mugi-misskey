@@ -409,13 +409,13 @@ export function buildMugiTools({ defineTool, client }) {
     description:
       'Check outgoing replies older than the given hours for no reaction or reply. Resolves the ledger entries, lowers the score by 2 for each ignored reply (capped at -4 per user per day, JST), and records a soft unanswered counter; after consecutive ignores it returns a soft_pause_until. Do not proactively engage a user while soft_pause_until is in the future.',
     parameters: {
-      hours: { type: 'number', description: 'Age threshold in hours (default 12).' },
+      hours: { type: 'number', description: 'Age threshold in hours (default 24).' },
     },
     output: TEXT_OUTPUT,
     async execute(args, exec) {
       return text(
         await client.checkPendingReplies({
-          hours: args.hours ?? 12,
+          hours: args.hours ?? 24,
           signal: exec?.signal,
         }),
       );
