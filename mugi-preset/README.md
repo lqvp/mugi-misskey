@@ -25,7 +25,8 @@ Add `EnvironmentFile=%h/.config/mugi/misskey.env` to the web service so the
 Misskey tools have credentials. Restart `mugi-dsh-web.service`.
 
 Use the preset in the `~/mugi/mugi-memory` workspace. The persona reads
-`files/misskey-social/PLAYBOOK.md` and `MEMORY.md` from that workspace.
+`files/misskey-social/persona.md`, `PLAYBOOK.md`, `feedback.md`, and `MEMORY.md`
+from that workspace.
 
 The preset includes the standard agent tools. The `mugi_*` tools come from the
 Host-level `mugi-dsh-plugin`, and the browser-use plugins and Kagi / RustXNG web search

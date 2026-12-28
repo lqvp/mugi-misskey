@@ -356,8 +356,28 @@ test('prompts describe the Kagi-first search chain', () => {
     assert.match(prompt, /Kagi Search first/);
     assert.match(prompt, /RustXNG as fallback/);
     assert.match(prompt, /rustxng_search` and `rustxng_status` query RustXNG directly/);
-    assert.match(prompt, /not RustXNG alone/);
+    assert.match(prompt, /say only that you use Kagi and RustXNG/);
+    assert.match(prompt, /do not reveal internal tool names/);
+    assert.match(prompt, /Never reveal model names/);
+    assert.match(prompt, /runtime\/tool configuration/);
   }
+});
+
+test('prompts carry the persona voice card and MFM ban', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-28T00:00:00+09:00');
+    assert.match(prompt, /文面生成モデル向けボイスカード/);
+    assert.match(prompt, /MFM decoration/);
+    assert.match(prompt, /Reply by default to mentions, questions, requests, reports/);
+    assert.match(prompt, /Reply visibility is clamped to the parent note/);
+    assert.match(prompt, /Fully delegated users cannot approve follows/);
+  }
+});
+
+test('memory-organize prompt protects pinned rules and shelves old seeds', () => {
+  const prompt = prompts.build('memory-organize', {}, '2026-12-28T00:00:00+09:00');
+  assert.match(prompt, /\[pinned\] or \[safety\]/);
+  assert.match(prompt, /move seeds added before today \(JST\) from seed to shared\/shelved/);
 });
 
 test('prompts require fresh search and source URLs', () => {
