@@ -15,7 +15,7 @@ server or session manager.
 
 | Tool | Purpose |
 | --- | --- |
-| `mugi_notifs` | Read notifications as raw JSON. |
+| `mugi_notifs` | Read notifications as compact JSON by default (`raw: true` returns raw JSON). |
 | `mugi_thread` | Read a note and its direct replies. |
 | `mugi_note` | Post a note or reply, with duplicate and mutual-follow guards. |
 | `mugi_react` | Add a reaction, replacing the runtime's `👀` ACK. |
@@ -84,7 +84,7 @@ or writes the token.
   `keep_ack=true`.
 - `mugi_tl` and `mugi_api` refuse the local, hybrid and global timeline
   endpoints.
-- `mugi_check_replies` resolves pending replies (default 12 hours), subtracts
+- `mugi_check_replies` resolves pending replies (default 24 hours), subtracts
   2 affinity for each ignored reply (clamped to -100 and capped at -4 per
   user per day, JST), and records a soft unanswered counter (and a pause hint
   after consecutive ignores).

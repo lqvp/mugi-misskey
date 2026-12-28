@@ -95,7 +95,7 @@ dsh --profile mugi --dump-config | grep mugi-dsh-plugin
 
 `mugi` プロファイルと `web` プロファイルには、`dsh-web-search` の `chain` プロバイダを入れます。Kagi Search を先に引き、失敗・0件・`minResults` 未満のときは RustXNG も試します。返すのは1つのバックエンドの結果だけです（結果は混ぜません）。Kagi は1回 $0.012 課金され、`rustxng_search` ツールは有効のままです。
 
-worker の共通プロンプト（`../ts-runtime/src/prompts.json` と `mugi_runtime/prompts.py`）には、`web_search` が Kagi 優先→RustXNG フォールバック、`rustxng_search` / `rustxng_status` が RustXNG 直結であることを明記します。むぎが検索手段を聞かれて RustXNG だけと答えないようにするためです。
+worker の共通プロンプト（`../ts-runtime/src/prompts.json` と `mugi_runtime/prompts.py`）には、`web_search` が Kagi 優先→RustXNG フォールバック、`rustxng_search` / `rustxng_status` が RustXNG 直結であることを明記します。検索手段を聞かれたときは「Kagi と RustXNG を使っている」程度にとどめ、内部ツール名は出さないようにするためです。
 
 同じ共通プロンプトで、事実や調査の質問に答えるときは新しい検索で確認してから実際に開いたページの URL を返信に載せ、返信モデルにもその URL を渡して保持させるよう指示します。うろ覚えで断定したり、出典のない調査回答をしたりしないためです。
 
@@ -205,7 +205,7 @@ DSH_HOME=~/.local/share/mugi/dsh-home dsh plugin --profile web add ~/mugi/mugi-m
 
 `web` プロファイルの `cordis.patch.yml` に Sarashina プロバイダと `subagent-model-selection-settings` も追加します。例は `runtime/dsh/web-profile.patch.example.yml` にあります。
 
-プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/PLAYBOOK.md` と `MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツール、ブラウザツール、Kagi / RustXNG 検索は Web プロファイルの Host 側の担当です。ブラウザと検索の設定例は `runtime/dsh/web-profile.patch.example.yml` にあります。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
+プリセットは `~/mugi/mugi-memory` ワークスペースで使います。ペルソナはそのワークスペースの `files/misskey-social/persona.md`、`PLAYBOOK.md`、`feedback.md`、`MEMORY.md` を参照します。標準のエージェントツールはプリセット、`mugi_*` ツール、ブラウザツール、Kagi / RustXNG 検索は Web プロファイルの Host 側の担当です。ブラウザと検索の設定例は `runtime/dsh/web-profile.patch.example.yml` にあります。`mugi` プロファイルは worker 用に残し、Web のプリセットとは別のものです。Web プロファイルの Host プラグインは公開リポジトリの `plugin/` を、worker は `~/mugi/dsh-plugin` を使うため、両方を同期します。`mugi-dsh-web.service` は Misskey のトークンを環境に読み込む構成です。Web プロファイルはオーナー専用の管理画面として扱ってください。
 
 ## モデル設定
 
@@ -223,17 +223,17 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 ## フォロー方針
 
-むぎは、Bot でない・新規の捨て垢でない・直近ノートがスパムでない相手なら、1 日 2 人まで自律でフォローできます。相手に頼まれただけではフォローせず、フォローしたら日記か軽い報告に残します。プラグインが bot・新規・スパム・日次上限を判定し、`mugi_follow` の `force=true` はオーナーが明示的に指示したときだけ使います。
+むぎは自律でフォローしません。フォローされた相手はプロフィールと最近のノートを確認して自分で判断し、フォローしたい場合だけ先にオーナーへ確認して、明示的な許可を得てから `force=true` で実行します。全権限委任ユーザーは承認できず、相手に頼まれただけでもフォローしません。フォローしたら日記か軽い報告に残します。
 
 ## 返答モデル
 
 むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで GLM に書かせます。使うのは Fireworks の GLM-5.3（`accounts/fireworks/models/glm-5p3`）です。`reasoning_effort` は指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。GLM が quota や rate limit で失敗したときは、`amd-radeon` の `Gemma-4-31B-IT` に切り替えて同じ指示で書き直します。それでも失敗したときは `tokenharbor` の `glm-5.3` に切り替えます。それでも失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
-GLM には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
+GLM には読者、事実、むぎの今の気持ち、`files/misskey-social/persona.md` の「文面生成モデル向けボイスカード」、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。事実・名前・数字・約束は変えないよう指示します。
 
 `mugi` プロファイルには `llm-pi-ai-fireworks-glm`、`llm-pi-ai-amd-radeon`、`llm-pi-ai-sarashina`、`llm-pi-ai-tokenharbor` の各プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`subagent-model-selection-settings` の `allowedModels` には Fireworks の GLM-5.3、AMD の `Gemma-4-31B-IT`、tokenharbor の `glm-5.3` / `deepseek-v4.1-flash-1214` を登録します。`FIREWORKS_API_KEY`、`AMD_RADEON_API_KEY`、`SARASHINA_API_KEY`、`TOKENHARBOR_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 
-返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、返信モデルと `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
+返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。メンション・質問・依頼・報告には原則リプライで返します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、返信モデルと `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
 
 ## ユーザー専用メモリ
 
@@ -360,7 +360,7 @@ Misskey の Webhook テスト（`i/webhooks/test`）はダミーユーザーを�
 
 - `wander_check` は `run: true` と `suggested_mode`（social/explore/create/diary）、`curiosity_path`、`diary_path`、`sandbox_dir`、`soft_budget` を返します。`preflight.run_wander` にも `run` の補完を入れ、実スクリプトを通す回帰テストを追加しました。
 - ジョブは `priority` で `webhook` を最優先にします。`worker` は返信ジョブの完了を先に確定し、memory 同期の失敗は `sync_status` / `sync_error` に記録してアイドル時に再試行します。通知の再試行は `attempts` / `next_retry_at` / dead letter で管理します。
-- プラグインはトークン DLP、アップロード許可パス、返信の公開範囲クランプ、メンション上限、日次ノート上限、45 分クールダウン（自分の `👀` 例外）、祖先取得、未反応のソフト指標、ロックと 2 段階予約、コンパクト JSON、5xx リトライを実装しました。フォローは 1 日 2 人までの条件付き自律に変更しました。
+- プラグインはトークン DLP、アップロード許可パス、返信の公開範囲クランプ、メンション上限、日次ノート上限、45 分クールダウン（自分の `👀` 例外）、祖先取得、未反応のソフト指標、ロックと 2 段階予約、コンパクト JSON、5xx リトライを実装しました。フォローはオーナーが現在の会話で明示的に許可したときだけ `force=true` で実行します。
 - `/health` に `worker_alive`、`oldest_queued_age_sec`、`last_wander_queued_at`、`retry_queue_len`、`dead_letter_len`、`last_sync_ok`、`sync_failed`、`wander_circuit_open` を追加しました。wander は連続失敗または日次ジョブ上限で自動停止し、webhook は止めません。
 - `/health` に `stream_connected`、`stream_last_event_at`、`stream_last_error_at` を追加しました。stream-plugin は 30 秒ごとに status を更新し、2 分以上更新がない場合は切断扱いです。
 - `mugi-memory` は `persona.md` を主軸に、`PLAYBOOK.md` を 39 行へスリム化し、`curiosity.md`、`diary/`、`sandbox/`、`_archive/` を整備しました。旧 `mk.py` / relay / automation / preflight は `_archive/` に退避し、`wander.json` は直近 200 件に切り詰めます。
