@@ -323,6 +323,17 @@ class PromptTests(unittest.TestCase):
             self.assertIn("MFM decoration", prompt)
             self.assertIn("Never reveal model names", prompt)
 
+    def test_prompts_protect_private_urls_and_require_broader_note_review(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-28T00:00:00+09:00",
+            )
+            self.assertIn("Never post URLs or endpoint addresses that were shared privately", prompt)
+            self.assertIn("discuss them only in specified conversations", prompt)
+            self.assertIn("read many notes via the API (mugi_user or mugi_exec), not just the latest few", prompt)
+
     def test_python_prompts_match_ts_prompts_json(self):
         import json
         from pathlib import Path

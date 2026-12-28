@@ -408,6 +408,15 @@ test('prompts require full @user@host mentions for remote users', () => {
   }
 });
 
+test('prompts protect privately shared URLs and require broader note review', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-28T00:00:00+09:00');
+    assert.match(prompt, /Never post URLs or endpoint addresses that were shared privately/);
+    assert.match(prompt, /discuss them only in specified conversations/);
+    assert.match(prompt, /read many notes via the API \(mugi_user or mugi_exec\), not just the latest few/);
+  }
+});
+
 test('wander prompt limits explore and create seeds to items added today', () => {
   const prompt = prompts.build('wander', { items: [] }, '2026-12-28T00:00:00+09:00');
   assert.match(prompt, /use only items that were added to curiosity\.md today/);
