@@ -227,11 +227,11 @@ Chromium は Playwright で用意します。例: `cd <profile> && node node_mod
 
 ## 返答モデル
 
-むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで GLM に書かせます。使うのは Fireworks の GLM-5.3（`accounts/fireworks/models/glm-5p3`）です。`reasoning_effort` は指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。GLM が失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
+むぎの思考・ツール操作・投稿は DeepSeek のままです。Misskey に返信するときの最終文面だけ、`subagent` ツールで GLM に書かせます。使うのは Fireworks の GLM-5.3（`accounts/fireworks/models/glm-5p3`）です。`reasoning_effort` は指定しません。メインエージェントが事実を確認してから `mugi_note` で投稿します。GLM が quota や rate limit で失敗したときは、`amd-radeon` の `Gemma-4-31B-IT` に切り替えて同じ指示で書き直します。それでも失敗したときは `tokenharbor` の `glm-5.3` に切り替えます。それでも失敗したときに、黙って DeepSeek の文面へ切り替えないようプロンプトで指示しています。
 
 GLM には読者、事実、むぎの今の気持ち、そのユーザーのユーザー専用メモリ（`files/misskey-social/users/<user.id>.md`）に保存された話し方の希望を伝えます。基本は全員同じむぎの声で、オーナーかどうかで敬語・口調を変えません。ユーザー本人が話し方を指定した場合だけ、そのユーザーへの返信で例外として使います。うれしい、安心、感謝、心配、申し訳なさ、好奇心などを自然に言葉にし、事実・名前・数字・約束は変えないよう指示します。
 
-`mugi` プロファイルには `llm-pi-ai-fireworks-glm` と `llm-pi-ai-sarashina` プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`FIREWORKS_API_KEY` と `SARASHINA_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
+`mugi` プロファイルには `llm-pi-ai-fireworks-glm`、`llm-pi-ai-amd-radeon`、`llm-pi-ai-sarashina`、`llm-pi-ai-tokenharbor` の各プロバイダ、`subagent-model-selection-settings`、`tool-subagent` の `modelSelection: true` を入れています。`subagent-model-selection-settings` の `allowedModels` には Fireworks の GLM-5.3、AMD の `Gemma-4-31B-IT`、tokenharbor の `glm-5.3` / `deepseek-v4.1-flash-1214` を登録します。`FIREWORKS_API_KEY`、`AMD_RADEON_API_KEY`、`SARASHINA_API_KEY`、`TOKENHARBOR_API_KEY` は実行環境の `~/.config/mugi/dsh.env` に置きます。プロファイル例は `dsh/mugi-profile.patch.example.yml` です。
 
 返信するかリアクションだけにするかは、むぎが会話の流れで自分で判断します。単なる相づちやお礼、絵文字だけの返事、会話を締める一言は、返信せず `mugi_react` でリアクションだけにして、返信モデルと `mugi_note` を使わないことがあります。リアクションだけの対応も `ledger.json` に記録される対象です。
 

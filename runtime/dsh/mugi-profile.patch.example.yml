@@ -287,6 +287,23 @@
               - text
             reasoningEfforts: false
 - insert:
+    - id: llm-pi-ai-amd-radeon
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: amd-radeon
+        displayName: AMD Radeon API
+        apiKeyEnv: AMD_RADEON_API_KEY
+        api: openai-completions
+        baseURL: https://developer.amd.com.cn/radeon/api/v1
+        defaultContextWindow: 262144
+        defaultMaxTokens: 32768
+        models:
+          - id: Gemma-4-31B-IT
+            name: Gemma 4 31B IT
+            contextWindow: 262144
+            input: [text, image]
+            reasoningEfforts: false
+- insert:
     - id: subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
       config:
@@ -306,6 +323,8 @@
             model: deepseek-v4.1-flash-1214
           - provider: fireworks-1214
             model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+          - provider: amd-radeon
+            model: Gemma-4-31B-IT
 - id: tool-subagent
   config:
     provider: spawn
