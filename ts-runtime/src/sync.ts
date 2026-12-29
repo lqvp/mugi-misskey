@@ -96,6 +96,35 @@ export function syncPrivateBackup(): void {
   syncPrivateFiles();
 }
 
+function integrateOriginMain(): void {
+  git(['fetch', 'origin', 'main']);
+  const ancestor = git(['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'], false);
+  if (ancestor.status === 0) return;
+  if (ancestor.status !== 1) {
+    const detail = (ancestor.stderr || ancestor.stdout).trim().split(/\r?\n/).filter(Boolean);
+    const message = detail.length ? detail[detail.length - 1] : `git merge-base exited with ${ancestor.status}`;
+    throw new SyncError(`git merge-base failed: ${message}`);
+  }
+  const merged = git(['merge', '-m', 'chore: merge origin/main into mugi memory', 'FETCH_HEAD'], false);
+  if (merged.status === 0) return;
+  const detail = (merged.stderr || merged.stdout).trim().split(/\r?\n/).filter(Boolean);
+  const message = detail.length ? detail[detail.length - 1] : `git merge exited with ${merged.status}`;
+  let extra = '';
+  const mergeHead = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], false);
+  if (mergeHead.status === 0) {
+    const conflicted = git(['diff', '--name-only', '--diff-filter=U'], false);
+    const files = conflicted.stdout.trim().split(/\r?\n/).filter(Boolean);
+    if (files.length) extra = ` (conflicted: ${files.slice(0, 5).join(', ')})`;
+    const aborted = git(['merge', '--abort'], false);
+    if (aborted.status !== 0) {
+      const abortDetail = (aborted.stderr || aborted.stdout).trim().split(/\r?\n/).filter(Boolean);
+      const abortMessage = abortDetail.length ? abortDetail[abortDetail.length - 1] : `git merge --abort exited with ${aborted.status}`;
+      extra += `; merge abort failed: ${abortMessage}`;
+    }
+  }
+  throw new SyncError(`git merge origin/main failed: ${message}${extra}`);
+}
+
 export function syncMemory(message = 'chore: sync mugi memory'): boolean {
   if (!fs.existsSync(path.join(config.MEMORY_DIR, '.git'))) throw new SyncError(`memory repo not found at ${config.MEMORY_DIR}`);
   trimWanderState();
@@ -109,6 +138,7 @@ export function syncMemory(message = 'chore: sync mugi memory'): boolean {
   } else if (staged.status !== 0) {
     throw new SyncError(`git diff --cached failed with ${staged.status}`);
   }
+  integrateOriginMain();
   git(['push', 'origin', 'main']);
   return committed;
 }
