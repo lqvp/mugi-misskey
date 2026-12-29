@@ -138,5 +138,38 @@ def sync_memory(message: str = "chore: sync mugi memory") -> bool:
         committed = False
     else:
         raise SyncError(f"git diff --cached failed with {staged.returncode}")
+    _integrate_origin_main()
     _git(["push", "origin", "main"])
     return committed
+
+
+def _integrate_origin_main() -> None:
+    _git(["fetch", "origin", "main"])
+    ancestor = _git(["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"], check=False)
+    if ancestor.returncode == 0:
+        return
+    if ancestor.returncode != 1:
+        detail = (ancestor.stderr or ancestor.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"git merge-base exited with {ancestor.returncode}"
+        raise SyncError(f"git merge-base failed: {message}")
+    merged = _git(
+        ["merge", "-m", "chore: merge origin/main into mugi memory", "FETCH_HEAD"],
+        check=False,
+    )
+    if merged.returncode == 0:
+        return
+    detail = (merged.stderr or merged.stdout or "").strip().splitlines()
+    message = detail[-1] if detail else f"git merge exited with {merged.returncode}"
+    extra = ""
+    merge_head = _git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False)
+    if merge_head.returncode == 0:
+        conflicted = _git(["diff", "--name-only", "--diff-filter=U"], check=False)
+        files = [line for line in conflicted.stdout.splitlines() if line]
+        if files:
+            extra = f" (conflicted: {', '.join(files[:5])})"
+        aborted = _git(["merge", "--abort"], check=False)
+        if aborted.returncode != 0:
+            abort_detail = (aborted.stderr or aborted.stdout or "").strip().splitlines()
+            abort_message = abort_detail[-1] if abort_detail else f"git merge --abort exited with {aborted.returncode}"
+            extra += f"; merge abort failed: {abort_message}"
+    raise SyncError(f"git merge origin/main failed: {message}{extra}")

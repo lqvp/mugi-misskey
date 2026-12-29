@@ -78,7 +78,7 @@ Misskey
 - `mugi_runtime/gate.py` は、Devin 時代の Worker が行っていたメンション・返信・引用の受け付け条件を移植しました。オーナーと全権限委任ユーザーは無条件に通し、それ以外は相互フォローと 1 日 10 件の上限を確認します。
 - フォロー返しはオーナー宛ての確認メンションだけで確認し、オーナーが同じスレッドで明示承認したら実行します。全権限委任ユーザーは承認できず、対象ユーザー本人の承認も使いません。
 - `mugi_runtime/misskey_api.py` は、`users/relation` と `notes/reactions/create`（👀 ACK）を Bot トークンで呼びます。
-- `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。
+- `mugi_runtime/worker.py` は SQLite のキューを 1 件ずつ処理し、`dsh` の終了後に `mugi-memory` を commit / push します。push 前に `origin main` を取り込み、履歴が分かれていれば `merge` します。コンフリクト時は `merge --abort` で作業ツリーを戻し、競合ファイルを含むエラーを記録して push しません（`sync_memory` と TypeScript 版 `syncMemory` は同じ動作）。
 - `mugi_runtime/scheduler.py` は、6 時間ごとの通知チェックと毎時の TL 巡回をキューに入れます。TL 巡回の抽選と間隔は、Devin 時代の `wander_check.py` をそのまま使います。
 - `mugi_runtime/notify_scan.py` は、`i/notifications` を `sinceId` / `untilId` で読み、スレッドごとの `notify-thread` ジョブと非スレッドの `notify` ジョブに分けます。保留バッチと `notify_retry.json` も管理します。
 - `scheduler-plugin/` は `web` プロファイルの常駐ホストで、毎時 :17 に `mugi_runtime.cli notify`、毎時 :00 に `mugi_runtime.cli wander`、毎日 03:00 JST に `mugi_runtime.cli prune` を実行します。systemd タイマーの代替です。

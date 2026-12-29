@@ -9,7 +9,7 @@
 - `src/notify_scan.ts`: `i/notifications` のスキャン、スレッド単位のジョブ化、retry / dead letter
 - `src/worker.ts`: SQLite キューを単一実行し、DSH の agent turn を呼ぶ
 - `src/dsh_runner.ts`: `dsh` の起動、JSON イベントの解析、thread session の再利用
-- `src/sync.ts`: `mugi-memory` の private ファイル同期と git commit / push
+- `src/sync.ts`: `mugi-memory` の private ファイル同期と git commit / push。push 前に `git fetch origin main` と必要な `merge` を行い、コンフリクトしたら `merge --abort` で戻して競合ファイルをエラーに含める
 - `src/scheduler.ts`: notify / catch-up / wander / maintenance のキュー投入。`finish-pr` は `self-improve-finish` ジョブを投入する
 - `src/retention.ts`: 古いジョブ、固定返信 claim、日次カウント、レポートの削除
 - `src/specified.ts`: specified（DM）の固定拒否、オーナー例外、日次レート制限

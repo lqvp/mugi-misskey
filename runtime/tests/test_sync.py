@@ -54,7 +54,7 @@ class SyncTests(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-m", "init")
         subprocess.run(
-            ["git", "init", "--bare", str(self.remote)],
+            ["git", "init", "--bare", "-b", "main", str(self.remote)],
             check=True,
             capture_output=True,
             text=True,
@@ -81,6 +81,65 @@ class SyncTests(unittest.TestCase):
 
     def test_sync_without_changes_pushes_cleanly(self):
         self.assertFalse(sync.sync_memory())
+
+    def test_sync_merges_upstream_and_pushes(self):
+        upstream = Path(self.tmp.name) / "upstream"
+        subprocess.run(["git", "clone", str(self.remote), str(upstream)], check=True, capture_output=True, text=True)
+        git(upstream, "config", "user.name", "test")
+        git(upstream, "config", "user.email", "test@example.com")
+        (upstream / "upstream.md").write_text("upstream\n", encoding="utf-8")
+        git(upstream, "add", "-A")
+        git(upstream, "commit", "-m", "docs(memory): upstream")
+        git(upstream, "push", "origin", "main")
+
+        (self.repo / "state.json").write_text('{"since": "merged"}\n', encoding="utf-8")
+        self.assertTrue(sync.sync_memory())
+
+        files = subprocess.run(
+            ["git", "--git-dir", str(self.remote), "ls-tree", "-r", "--name-only", "main"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        self.assertIn("upstream.md", files)
+        self.assertIn("state.json", files)
+
+    def test_sync_aborts_conflicting_merge_without_pushing(self):
+        upstream = Path(self.tmp.name) / "upstream-conflict"
+        subprocess.run(["git", "clone", str(self.remote), str(upstream)], check=True, capture_output=True, text=True)
+        git(upstream, "config", "user.name", "test")
+        git(upstream, "config", "user.email", "test@example.com")
+        (upstream / "state.json").write_text('{"upstream": true}\n', encoding="utf-8")
+        git(upstream, "add", "-A")
+        git(upstream, "commit", "-m", "docs(memory): conflicting upstream")
+        git(upstream, "push", "origin", "main")
+        before = subprocess.run(
+            ["git", "--git-dir", str(self.remote), "rev-parse", "main"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+        (self.repo / "state.json").write_text('{"local": true}\n', encoding="utf-8")
+        with self.assertRaisesRegex(sync.SyncError, r"conflicted: state\.json"):
+            sync.sync_memory()
+
+        after = subprocess.run(
+            ["git", "--git-dir", str(self.remote), "rev-parse", "main"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(after, before)
+        self.assertEqual((self.repo / "state.json").read_text(encoding="utf-8"), '{"local": true}\n')
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(status, "")
 
     def test_sync_private_files_copies_env_and_dsh(self):
         env_file = self.repo / "private" / "env" / "dsh.env"
