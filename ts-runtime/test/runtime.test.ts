@@ -385,6 +385,14 @@ test('prompts carry the persona voice card and MFM ban', () => {
   }
 });
 
+test('prompts require rechecking reply model output for forbidden elements', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-30T00:00:00+09:00');
+    assert.match(prompt, /check the reply model's text for cat speech \(にゃ\), MFM decoration, and beer elements before posting/);
+    assert.match(prompt, /if any appear, ask the reply model to rewrite the text without them and verify again/);
+  }
+});
+
 test('memory-organize prompt protects pinned rules and shelves old seeds', () => {
   const prompt = prompts.build('memory-organize', {}, '2026-12-28T00:00:00+09:00');
   assert.match(prompt, /\[pinned\] or \[safety\]/);
