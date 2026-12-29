@@ -334,6 +334,16 @@ class PromptTests(unittest.TestCase):
             self.assertIn("discuss them only in specified conversations", prompt)
             self.assertIn("read many notes via the API (mugi_user or mugi_exec), not just the latest few", prompt)
 
+    def test_prompts_require_rechecking_reply_model_output(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-30T00:00:00+09:00",
+            )
+            self.assertIn("check the reply model's text for cat speech (にゃ), MFM decoration, and beer elements before posting", prompt)
+            self.assertIn("if any appear, ask the reply model to rewrite the text without them and verify again", prompt)
+
     def test_python_prompts_match_ts_prompts_json(self):
         import json
         from pathlib import Path
