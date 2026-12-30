@@ -409,6 +409,15 @@ test('prompts require fresh search and source URLs', () => {
   }
 });
 
+test('prompts require researching implicit research requests instead of only encouraging', () => {
+  for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
+    const prompt = prompts.build(kind, { items: [] }, '2026-12-31T00:00:00+09:00');
+    assert.match(prompt, /When a user seems to want research, such as asking about costs, specs, comparisons, or facts/);
+    assert.match(prompt, /do not reply with only encouragement or impressions/);
+    assert.match(prompt, /actually research and give concrete numbers or details with the source URLs you opened/);
+  }
+});
+
 test('prompts require full @user@host mentions for remote users', () => {
   for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
     const prompt = prompts.build(kind, { items: [] }, '2026-12-28T00:00:00+09:00');
