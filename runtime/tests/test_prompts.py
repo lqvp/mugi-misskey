@@ -344,6 +344,17 @@ class PromptTests(unittest.TestCase):
             self.assertIn("check the reply model's text for cat speech (にゃ), MFM decoration, and beer elements before posting", prompt)
             self.assertIn("if any appear, ask the reply model to rewrite the text without them and verify again", prompt)
 
+    def test_prompts_require_researching_implicit_research_requests(self):
+        for kind in ("webhook", "notify", "notify-thread", "wander"):
+            prompt = prompts.build(
+                kind,
+                {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
+                "2026-12-31T00:00:00+09:00",
+            )
+            self.assertIn("When a user seems to want research, such as asking about costs, specs, comparisons, or facts", prompt)
+            self.assertIn("do not reply with only encouragement or impressions", prompt)
+            self.assertIn("actually research and give concrete numbers or details with the source URLs you opened", prompt)
+
     def test_python_prompts_match_ts_prompts_json(self):
         import json
         from pathlib import Path
