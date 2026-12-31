@@ -479,6 +479,15 @@ test('listChecks throws with stderr detail when stdout is not valid JSON', () =>
   assert.throws(() => listChecks('lqvp/mugi-misskey', 63, runner), /gh pr checks failed: HTTP 404: Not Found/);
 });
 
+test('listChecks treats a PR with no checks as an empty list', () => {
+  const { runner } = fakeRunner(() => ({
+    status: 1,
+    stdout: '',
+    stderr: "no checks reported on the 'chore/memory-organize' branch",
+  }));
+  assert.deepEqual(listChecks('lqvp/mugi-memory', 10, runner), []);
+});
+
 test('mergePullRequest verifies head/base then merges with --merge', () => {
   const viewJson = JSON.stringify({
     number: 63,
@@ -1051,4 +1060,15 @@ test('findOpenPullRequest returns null when no open PR exists', () => {
     return { status: 0, stdout: '', stderr: '' };
   };
   assert.equal(findOpenPullRequest('lqvp/mugi-memory', 'chore/memory-organize', runner), null);
+});
+
+test('findOpenPullRequest rejects multiple open PRs for the same branch', () => {
+  const runner = (cmd: string, args: string[]) => {
+    if (cmd === 'gh' && args[1] === 'list') return { status: 0, stdout: '[{"number":10},{"number":11}]\n', stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  assert.throws(
+    () => findOpenPullRequest('lqvp/mugi-memory', 'chore/memory-organize', runner),
+    /multiple open PRs/,
+  );
 });

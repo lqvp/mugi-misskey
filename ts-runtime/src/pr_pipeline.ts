@@ -472,6 +472,9 @@ export function listChecks(repo: string, number: number, runner: CommandRunner =
     }
   }
   const detail = (result.stderr || result.stdout).trim() || `gh exited with ${result.status}`;
+  // Newer gh versions exit non-zero with no stdout when a PR has no checks at
+  // all. Treat that as an empty check list so requiredChecks=[] can pass.
+  if (/no checks reported/i.test(detail)) return [];
   // gh 2.46 has no `gh pr checks --json`; use the PR statusCheckRollup instead.
   if (/unknown flag: --json/i.test(detail)) {
     const rollup = runGh(runner, ['pr', 'view', String(number), '--repo', repo, '--json', 'statusCheckRollup']);

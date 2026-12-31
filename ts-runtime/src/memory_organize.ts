@@ -114,6 +114,9 @@ export async function finalizeMemoryOrganize(
     return { status: 'failed', error: `memory-organize PR lookup failed: ${error?.message ?? error}` };
   }
   if (!pr) {
+    // The agent normally fetched origin/main already, but a no-op run may not
+    // have. Refresh the base before deciding whether there is anything to do.
+    git(workspace, ['fetch', 'origin', 'main'], runner);
     const ahead = git(workspace, ['rev-list', '--count', 'origin/main..HEAD'], runner);
     if (ahead.status === 0 && ahead.stdout.trim() === '0') {
       appendSection(reportPath, deployDeps, 'No changes', [

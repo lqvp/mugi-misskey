@@ -189,6 +189,27 @@ test('config exposes the memory-organize pipeline defaults', () => {
   assert.deepEqual(config.MEMORY_ORGANIZE_REQUIRED_CHECKS, []);
 });
 
+test('maintenancePostflight blocks memory-organize changes to protected users files', () => {
+  const runner: CommandRunner = (cmd, args) => {
+    if (cmd === 'git') {
+      if (args[2] === 'branch' && args[3] === '--show-current') return ok('chore/memory-organize\n');
+      if (args[2] === 'diff' && args.includes('--name-only')) {
+        return ok('files/misskey-social/users/u1.md\n');
+      }
+      if (args[2] === 'status') return ok('');
+      if (args[2] === 'rev-parse' && args[3] === '--verify') return ok('main10\n');
+    }
+    return ok();
+  };
+  const error = worker.maintenancePostflight(
+    { kind: 'memory-organize' },
+    { workspace: context().workspace, branch: 'chore/memory-organize', head: 'm10' },
+    { runner },
+  );
+  assert.match(error ?? '', /forbidden paths changed/);
+  assert.match(error ?? '', /users\/u1\.md/);
+});
+
 test('memory-organize prompt tells the agent to resolve conflicts and leaves review and merge to the runtime', () => {
   const prompt = prompts.build('memory-organize', {}, '2026-12-31T00:00:00+09:00');
   assert.match(prompt, /resolve the conflict in the affected memory files/);
