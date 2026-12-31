@@ -418,6 +418,12 @@ test('prompts require researching implicit research requests instead of only enc
   }
 });
 
+test('self-improve prompt shows a valid single-braced metadata JSON example', () => {
+  const prompt = prompts.build('self-improve', {}, '2026-12-31T00:00:00+09:00');
+  assert.match(prompt, /\{"title": "feat\(runtime\): short English Conventional Commit subject"/);
+  assert.doesNotMatch(prompt, /\{\{"title"/);
+});
+
 test('prompts require full @user@host mentions for remote users', () => {
   for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
     const prompt = prompts.build(kind, { items: [] }, '2026-12-28T00:00:00+09:00');
