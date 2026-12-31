@@ -20,6 +20,9 @@ process.env.MUGI_DSH_BIN = dshBin;
 process.env.DSH_HOME = path.join(root, 'dsh-home');
 process.env.BOT_USERNAME = 'examplebot';
 process.env.MISSKEY_HOST = 'https://example.test';
+delete process.env.MUGI_SELF_IMPROVE_REVIEW_PROVIDER;
+delete process.env.MUGI_SELF_IMPROVE_REVIEW_MODEL;
+delete process.env.MUGI_SELF_IMPROVE_REVIEW_REASONING_EFFORT;
 fs.mkdirSync(process.env.MUGI_ENV_DIR, { recursive: true });
 
 const config = await import('../src/config.ts');

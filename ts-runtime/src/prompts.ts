@@ -12,13 +12,19 @@ function json(value: any): string {
 
 export function build(kind: string, payload: any, now: string): string {
   if (kind === 'self-improve') {
+    // The shared JSON keeps Python `str.format` escaping (`{{` / `}}`), so
+    // collapse it here to show the agent a valid JSON example.
     return templates.SELF_IMPROVE
+      .replaceAll('{{', '{')
+      .replaceAll('}}', '}')
       .replaceAll('{bot}', config.BOT_USERNAME)
       .replaceAll('{memory_dir}', config.MEMORY_DIR)
       .replaceAll('{now}', now);
   }
   if (kind === 'memory-organize') {
     return templates.MEMORY_ORGANIZE
+      .replaceAll('{{', '{')
+      .replaceAll('}}', '}')
       .replaceAll('{bot}', config.BOT_USERNAME)
       .replaceAll('{now}', now);
   }
