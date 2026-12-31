@@ -106,9 +106,13 @@ export function isAllowedSelfImproveBranch(branch: string): boolean {
   return branch === 'chore/self-improve' || branch.startsWith('chore/self-improve-');
 }
 
-export function validatePrInfo(pr: PrInfo, opts: { baseBranch?: string } = {}): string[] {
+export function validatePrInfo(
+  pr: PrInfo,
+  opts: { baseBranch?: string; allowedHead?: (branch: string) => boolean } = {},
+): string[] {
   const errors: string[] = [];
   const baseBranch = opts.baseBranch ?? 'main';
+  const allowedHead = opts.allowedHead ?? isAllowedSelfImproveBranch;
   if (pr.state !== 'OPEN') {
     errors.push(`PR is not open: state is ${pr.state}`);
   }
@@ -118,7 +122,7 @@ export function validatePrInfo(pr: PrInfo, opts: { baseBranch?: string } = {}): 
   if (!pr.baseRefOid) {
     errors.push('base commit is missing');
   }
-  if (!isAllowedSelfImproveBranch(pr.headRefName)) {
+  if (!allowedHead(pr.headRefName)) {
     errors.push(`head branch is not allowed: ${pr.headRefName}`);
   }
   if (pr.isDraft) errors.push('PR is a draft');
@@ -335,6 +339,7 @@ export async function waitForChecks(
     intervalSeconds: number;
     sleep: (ms: number) => Promise<void>;
     maxConsecutiveErrors?: number;
+    requireMergeable?: boolean;
   },
 ): Promise<{ pr: PrInfo; checks: PrCheck[] }> {
   const deadline = Date.now() + opts.timeoutSeconds * 1000;
@@ -362,9 +367,16 @@ export async function waitForChecks(
         throw new StalePrError(`PR base changed: ${state.pr.baseRefOid} !== ${opts.expectedBase}`);
       }
       const evaluation = evaluateChecks(state.checks, opts.requiredChecks);
-      if (evaluation.status === 'pass') return state;
       if (evaluation.status === 'fail') {
         throw new ChecksFailedError(`required checks failed: ${evaluation.failed.join(', ')}`);
+      }
+      if (evaluation.status === 'pass') {
+        if (!opts.requireMergeable) return state;
+        if (state.pr.mergeable === 'CONFLICTING') {
+          throw new ChecksFailedError('PR has merge conflicts');
+        }
+        if (state.pr.mergeable === 'MERGEABLE') return state;
+        // `mergeable` is UNKNOWN until GitHub finishes computing it.
       }
     }
     if (Date.now() >= deadline) {
@@ -417,6 +429,35 @@ export function getPullRequest(repo: string, number: number, runner: CommandRunn
   return parsePrInfo(JSON.stringify(data));
 }
 
+/**
+ * Find the single open PR whose head is `branch`. The memory-organize lane
+ * keeps one long-lived branch and updates the same PR on every run.
+ */
+export function findOpenPullRequest(
+  repo: string,
+  branch: string,
+  runner: CommandRunner = runCommand,
+): PrInfo | null {
+  const result = runGh(runner, [
+    'pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'number',
+  ]);
+  requireOk(result, 'gh pr list');
+  let data: any;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    throw new Error('gh pr list returned invalid JSON');
+  }
+  if (!Array.isArray(data)) throw new Error('gh pr list returned a non-array');
+  if (data.length === 0) return null;
+  if (data.length > 1) throw new Error(`multiple open PRs found for branch ${branch}`);
+  const number = Number(data[0]?.number);
+  if (!Number.isInteger(number) || number <= 0) {
+    throw new Error(`gh pr list returned an invalid PR number for branch ${branch}`);
+  }
+  return getPullRequest(repo, number, runner);
+}
+
 export function listChecks(repo: string, number: number, runner: CommandRunner = runCommand): PrCheck[] {
   const result = runGh(runner, ['pr', 'checks', String(number), '--repo', repo, '--json', CHECK_FIELDS]);
   // `gh pr checks` exits non-zero when checks are pending or failing, but still
@@ -431,6 +472,9 @@ export function listChecks(repo: string, number: number, runner: CommandRunner =
     }
   }
   const detail = (result.stderr || result.stdout).trim() || `gh exited with ${result.status}`;
+  // Newer gh versions exit non-zero with no stdout when a PR has no checks at
+  // all. Treat that as an empty check list so requiredChecks=[] can pass.
+  if (/no checks reported/i.test(detail)) return [];
   // gh 2.46 has no `gh pr checks --json`; use the PR statusCheckRollup instead.
   if (/unknown flag: --json/i.test(detail)) {
     const rollup = runGh(runner, ['pr', 'view', String(number), '--repo', repo, '--json', 'statusCheckRollup']);

@@ -144,10 +144,10 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 | レーン | 発火 | ワークスペース | 役割 |
 | --- | --- | --- | --- |
 | `self-improve` | 毎日 04:00 JST | `~/mugi/worktrees/mugi-misskey-self-improve` | 公開リポジトリの作業ツリーで1テーマだけ改善し、テストを実行してメタデータを書く。runtime が commit / push / PR / 検証 / マージ / デプロイを行う |
-| `memory-organize` | 毎日 03:30 JST | `~/mugi/worktrees/mugi-memory-organize` | メモリの日記・curiosity・READMEを安全に整理し、PRを作る |
+| `memory-organize` | 毎日 03:30 JST | `~/mugi/worktrees/mugi-memory-organize` | メモリの日記・curiosity・READMEを安全に整理し、PRを作る。TypeScript runtime が PR を検証・独立レビュー・マージする |
 
 - 優先度は `webhook` > `notify-thread` > `notify` > `wander` > `memory-organize` > `self-improve-finish` > `self-improve`。メンテナンスは夜間の低優先度で、会話レーンを止めない。
-- ワークツリーは `git worktree` で作ります。`self-improve` の実行ブランチは毎回 `chore/self-improve-YYYYMMDD-<jobId>`（JST の日付とジョブ ID）で、preflight が `origin/main` から作り直します。`memory-organize` のブランチは `chore/memory-organize` です。会話レーンの `mugi-memory` main は触りません。
+- ワークツリーは `git worktree` で作ります。`self-improve` の実行ブランチは毎回 `chore/self-improve-YYYYMMDD-<jobId>`（JST の日付とジョブ ID）で、preflight が `origin/main` から作り直します。`memory-organize` のブランチは `chore/memory-organize` で、同じブランチの open PR を毎回更新し、TypeScript runtime がその PR をレビューしてマージします。会話レーンの `mugi-memory` main は触りません。
 
   ```sh
   git -C ~/mugi/mugi-misskey worktree add --detach ~/mugi/worktrees/mugi-misskey-self-improve origin/main
@@ -158,7 +158,7 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 - メンテナンスジョブは `MUGI_MAINTENANCE_MODE=1` で起動し、DSH プラグインの `mugi_*` ツールをすべて拒否します。Misskey 投稿・リアクション・フォローはできません。プロンプトでも live のランタイム/プラグイン/プロファイル編集、main push、PRマージを禁止します。
 - `memory-organize` の worktree は `private/` を sparse-checkout で除外し、認証情報を読めないようにします。`private/` は memory リポジトリに置かず、`MUGI_PRIVATE_BACKUP_DIR`（既定 `~/mugi/mugi-private-backup`）に保存します。
-- `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
+- `self-improve` はメモリを読み取り専用で参照し、`memory-organize` は `private/`、認証情報、`ledger.json` / `affinity.json` / `state.json` / `wander.json`、`MEMORY.md` / `persona.md` / `PLAYBOOK.md`、`users/**` の変更をワーカー側のガードで拒否します。メンテナンスジョブは memory sync をスキップし、最終レポートを `~/.local/state/mugi/reports/<kind>-<job>.md` に保存します。
 - CLI は `python3 -m mugi_runtime.cli self-improve` と `python3 -m mugi_runtime.cli memory-organize`。スケジュールは `scheduler-plugin` が実行します。`/health` に `last_self_improve_queued_at` と `last_memory_organize_queued_at` を追加しました。
 - ワークスペースのパスは `MUGI_SELF_IMPROVE_WORKSPACE` / `MUGI_MEMORY_ORGANIZE_WORKSPACE`、タイムアウトは `MUGI_SELF_IMPROVE_TIMEOUT` / `MUGI_MEMORY_ORGANIZE_TIMEOUT` で変えられます。
 
@@ -212,7 +212,20 @@ DSH 0.3.0-rc.2 の `mugi` プロファイルで、同じ `--session-id` を使�
 
 主モデルが API の上限・レート制限（402 / 429、`billing_error`、`quota`、`rate limit`）で失敗し、そのターンにツール呼び出しがない場合は、`MUGI_DSH_FALLBACK_PROVIDER` と `MUGI_DSH_FALLBACK_MODEL` のモデルへ一時オーバーレイで切り替えて 1 回だけ再実行します。ツール呼び出し後に失敗したターンは、Misskey 投稿やファイル編集の重複を避けるためフォールバックしません。実行ホストの `mugi` プロファイルには `tokenharbor` ルートと `deepseek-v4.1-flash-1214` モデルを登録し、`dsh.env` で `tokenharbor` / `deepseek-v4.1-flash-1214` / `medium` を指定しています。
 
-Python 版のフォールバック runtime では、`self-improve` は従来どおりエージェントが commit / push して PR を作る手動フローのままです。自動チェック・レビュー・マージ・デプロイは TypeScript runtime にだけ実装しています。
+Python 版のフォールバック runtime では、`self-improve` と `memory-organize` は従来どおりエージェントが commit / push して PR を作る手動フローのままです。自動チェック・レビュー・マージは TypeScript runtime にだけ実装しています。
+
+#### memory-organize の PR 自動チェック・独立レビュー・マージ（TypeScript runtime）
+
+`memory-organize` レーンの PR は TypeScript runtime の `memory_organize.ts`・`self_improve.ts`・`pr_pipeline.ts` が処理します。Python 版のフォールバック runtime にはこの後処理は入っておらず、エージェントが PR を作るところまでです。
+
+- DSH エージェントは `chore/memory-organize` ブランチで `origin/main` を取り込み、競合した場合はメモリファイルの両側の項目を残して解消してから、整理結果を commit / push して open PR を作成または更新します。マージは行いません。
+- worker はエージェント終了後、worktree が clean であることと、`chore/memory-organize` の open PR が 1 件であることを確認します。変更がない場合は PR を処理せず done にします。
+- マージまで完了した場合と、PR を open のまま残した場合（ガードレール違反、競合、レビュー reject、mergeable 待機のタイムアウトなど）は done、worktree が dirty や PR 不在、想定外エラーは failed にします。
+- PR の変更ファイルは保護パス（`MEMORY.md`、`files/misskey-social/persona.md`、`files/misskey-social/PLAYBOOK.md`、`files/misskey-social/ledger.json`、`files/misskey-social/affinity.json`、`files/misskey-social/state.json`、`files/misskey-social/wander.json`、`files/misskey-social/users/**`）、秘密情報パス（`private/**`、`.env*`、`*.pem`、`*.key`、`credentials*`）、変更ファイル数（既定 20）、変更行数（既定 600）を検査します。違反した PR はマージせず open のまま残します。
+- 必須 CI チェックはありません。`mergeable` が `UNKNOWN` の間は待機し、`CONFLICTING` になった場合はマージしません。PR の head と base が待機中に変わった場合も中断します。
+- 独立レビューは self-improve と同じ読み取り専用 DSH とオーバーレイ（`ts-runtime/dsh/self-improve-review.patch.yml`）で行い、承認してブロッキング指摘がない場合だけ `gh pr merge --merge --match-head-commit <head>` でマージします。判定は PR にコメントし、パースできない場合はマージしません。
+- マージ後もブランチは削除せず、デプロイと worker の再起動は行いません。メモリ整理の結果は次の memory sync で実行ホストへ取り込まれます。
+- 設定は `MUGI_MEMORY_ORGANIZE_AUTO_MERGE`（既定 `1`）、`MUGI_MEMORY_ORGANIZE_REPO`（既定 `lqvp/mugi-memory`）、`MUGI_MEMORY_ORGANIZE_REQUIRED_CHECKS`（既定は空）、`MUGI_MEMORY_ORGANIZE_CI_TIMEOUT`（既定 `900`）、`MUGI_MEMORY_ORGANIZE_REVIEW_TIMEOUT`（既定 `600`）、`MUGI_MEMORY_ORGANIZE_MAX_FILES`（既定 `20`）、`MUGI_MEMORY_ORGANIZE_MAX_LINES`（既定 `600`）、`MUGI_MEMORY_ORGANIZE_PROTECTED_PATTERNS`、`MUGI_MEMORY_ORGANIZE_SECRET_PATTERNS` で変えられます。
 
 ### DSH プラグインのホットリロード
 

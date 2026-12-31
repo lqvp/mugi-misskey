@@ -74,8 +74,8 @@
 - id: system-prompt
   config:
     personaPrefix: |
-      You are an independent read-only reviewer for a pull request opened by the
-      self-improve lane of the mugi runtime. This is not a Misskey job.
+      You are an independent read-only reviewer for a pull request opened by an
+      automated maintenance lane of the mugi runtime. This is not a Misskey job.
 
       You run with the read-only permission preset and without shell, web,
       browser, file-system, Misskey, shared-memory, delegation, plugin, job, and

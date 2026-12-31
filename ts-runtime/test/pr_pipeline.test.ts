@@ -17,6 +17,7 @@ import {
   ChecksFailedError,
   ChecksTimeoutError,
   getPullRequest,
+  findOpenPullRequest,
   listChecks,
   mergePullRequest,
   commentOnPullRequest,
@@ -476,6 +477,15 @@ test('listChecks throws with stderr detail when stdout is not valid JSON', () =>
     stderr: 'HTTP 404: Not Found',
   }));
   assert.throws(() => listChecks('lqvp/mugi-misskey', 63, runner), /gh pr checks failed: HTTP 404: Not Found/);
+});
+
+test('listChecks treats a PR with no checks as an empty list', () => {
+  const { runner } = fakeRunner(() => ({
+    status: 1,
+    stdout: '',
+    stderr: "no checks reported on the 'chore/memory-organize' branch",
+  }));
+  assert.deepEqual(listChecks('lqvp/mugi-memory', 10, runner), []);
 });
 
 test('mergePullRequest verifies head/base then merges with --merge', () => {
@@ -975,5 +985,90 @@ test('mergePullRequest keeps the merge error when the post-merge view cannot be 
       assert.match(error.message, /could not re-read/i);
       return true;
     },
+  );
+});
+
+test('validatePrInfo accepts a custom allowedHead predicate', () => {
+  const pr = makePr({ headRefName: 'chore/memory-organize' });
+  assert.match(
+    validatePrInfo(pr, { baseBranch: 'main', allowedHead: (branch) => branch === 'chore/memory-organize' }).join(' '),
+    /^$/,
+  );
+  assert.match(validatePrInfo(pr, { baseBranch: 'main' }).join(' '), /not allowed/);
+});
+
+test('waitForChecks waits for mergeable to become MERGEABLE when required', async () => {
+  const sequence = [
+    makePr({ mergeable: 'UNKNOWN' }),
+    makePr({ mergeable: 'MERGEABLE' }),
+  ];
+  let index = 0;
+  let sleeps = 0;
+  const state = await waitForChecks(
+    () => ({ pr: sequence[Math.min(index++, sequence.length - 1)], checks: [] }),
+    {
+      requiredChecks: [],
+      expectedHead: 'abc123',
+      expectedBase: 'def456',
+      timeoutSeconds: 5,
+      intervalSeconds: 1,
+      sleep: async () => { sleeps += 1; },
+      requireMergeable: true,
+    },
+  );
+  assert.equal(state.pr.mergeable, 'MERGEABLE');
+  assert.equal(sleeps, 1);
+});
+
+test('waitForChecks fails when the PR is CONFLICTING and mergeable is required', async () => {
+  await assert.rejects(
+    waitForChecks(
+      () => ({ pr: makePr({ mergeable: 'CONFLICTING' }), checks: [] }),
+      {
+        requiredChecks: [],
+        expectedHead: 'abc123',
+        expectedBase: 'def456',
+        timeoutSeconds: 5,
+        intervalSeconds: 1,
+        sleep: async () => {},
+        requireMergeable: true,
+      },
+    ),
+    (error: any) => error instanceof ChecksFailedError && /conflict/i.test(error.message),
+  );
+});
+
+test('findOpenPullRequest returns the single open PR for a branch', () => {
+  const calls: Array<{ cmd: string; args: string[] }> = [];
+  const pr = makePr({ number: 10, headRefName: 'chore/memory-organize' });
+  const runner = (cmd: string, args: string[]) => {
+    calls.push({ cmd, args });
+    if (cmd === 'gh' && args[1] === 'list') return { status: 0, stdout: '[{"number":10}]\n', stderr: '' };
+    if (cmd === 'gh' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(pr), stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  const found = findOpenPullRequest('lqvp/mugi-memory', 'chore/memory-organize', runner);
+  assert.equal(found?.number, 10);
+  assert.deepEqual(calls[0].args, [
+    'pr', 'list', '--repo', 'lqvp/mugi-memory', '--head', 'chore/memory-organize', '--state', 'open', '--json', 'number',
+  ]);
+});
+
+test('findOpenPullRequest returns null when no open PR exists', () => {
+  const runner = (cmd: string, args: string[]) => {
+    if (cmd === 'gh' && args[1] === 'list') return { status: 0, stdout: '[]\n', stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  assert.equal(findOpenPullRequest('lqvp/mugi-memory', 'chore/memory-organize', runner), null);
+});
+
+test('findOpenPullRequest rejects multiple open PRs for the same branch', () => {
+  const runner = (cmd: string, args: string[]) => {
+    if (cmd === 'gh' && args[1] === 'list') return { status: 0, stdout: '[{"number":10},{"number":11}]\n', stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  assert.throws(
+    () => findOpenPullRequest('lqvp/mugi-memory', 'chore/memory-organize', runner),
+    /multiple open PRs/,
   );
 });
