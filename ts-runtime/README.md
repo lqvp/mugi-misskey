@@ -16,6 +16,7 @@
 - `src/prompts.ts` と `src/prompts.json`: Python 版と同じプロンプト
 - `src/command.ts`: 外部コマンド（`git` / `gh` / `rsync` / `systemctl` / `systemd-run`）を実行する `runCommand` と `CommandRunner` 型。テストではこの型を差し替える
 - `src/self_improve.ts`: self-improve レーンの後処理。メタデータ `.mugi-self-improve.json` の検証、worktree の準備とブランチ作成、commit / push / PR 作成、CI 待機・ガードレール・レビュー・マージ・デプロイ準備のオーケストレーション、`finish-pr` 相当の `processFinishJob`
+- `src/memory_organize.ts`: memory-organize レーンの後処理。固定ブランチ `chore/memory-organize` の open PR を取得し、worktree の clean 確認、メモリ用ガードレール、独立レビュー、マージ（デプロイなし）を実行する
 - `src/pr_pipeline.ts`: PR の取得、必須チェックの評価と待機、変更パス・ファイル数・行数のガードレール、PR の状態検証、レビュー判定 JSON のパース、マージ、PR コメント
 - `src/deploy.ts`: 実行ホストの main 更新、デプロイ前バックアップ（同期マニフェスト付き）、`rsync -a` 同期、バックアップからの復元、`deploy_pending.json`、`deploy-verify` の再起動・health 確認・ロールバック
 - `dsh/self-improve-review.patch.yml`: レビュー用 DSH に `--patch` で適用する読み取り専用オーバーレイ。shell・web・browser・検索・mugi・PowerContext・subagent・workflow・skill・plugin-manager・jobs・schedule を無効化し、レビュー用のペルソナープレフィックスを設定する
@@ -87,6 +88,22 @@ worker はデプロイを同期したあとジョブを done にし、新しい�
 主モデルが API の上限・レート制限（402 / 429、`billing_error`、`quota`、`rate limit`）で失敗し、そのターンにツール呼び出しがない場合は、`MUGI_DSH_FALLBACK_PROVIDER` と `MUGI_DSH_FALLBACK_MODEL` のモデルへ一時オーバーレイで切り替えて 1 回だけ再実行します。ツール呼び出し後に失敗したターンは、Misskey 投稿やファイル編集の重複を避けるためフォールバックしません。
 
 Python 版のフォールバック runtime にはこのパイプラインは入っていません。Python 版の `self-improve` は従来どおりエージェントが PR を作る手動フローです。
+
+## memory-organize の自動チェック・レビュー・マージ
+
+memory-organize の DSH エージェントは `chore/memory-organize` ブランチで整理し、`origin/main` と競合したときは両側の項目を残して解消してから、commit / push して open PR を作成または更新します。worker は `src/memory_organize.ts` でその PR を引き継ぎ、worktree が clean であること、PR が `chore/memory-organize` 向けに 1 件だけ開いていること、変更パスがメモリ用ガードレール内であることを確認し、`mergeable` が `MERGEABLE` になるまで待ってから、self-improve と同じ独立レビューを実行します。承認されればマージし、デプロイと worker 再起動は行わず、ブランチも削除しません。変更がない場合は PR を処理せず done にします。
+
+| 変数 | 既定値 | 用途 |
+| --- | --- | --- |
+| `MUGI_MEMORY_ORGANIZE_AUTO_MERGE` | `1` | 自動チェック・レビュー・マージを有効にする（`0` で PR を残す） |
+| `MUGI_MEMORY_ORGANIZE_REPO` | `lqvp/mugi-memory` | 対象 GitHub リポジトリ |
+| `MUGI_MEMORY_ORGANIZE_REQUIRED_CHECKS` | 空 | 必須 CI チェック名（カンマ区切り） |
+| `MUGI_MEMORY_ORGANIZE_CI_TIMEOUT` | `900` | CI と mergeable 待機の上限秒数 |
+| `MUGI_MEMORY_ORGANIZE_REVIEW_TIMEOUT` | `600` | レビュー DSH の上限秒数 |
+| `MUGI_MEMORY_ORGANIZE_MAX_FILES` | `20` | 変更ファイル数の上限 |
+| `MUGI_MEMORY_ORGANIZE_MAX_LINES` | `600` | 変更行数（追加 + 削除）の上限 |
+| `MUGI_MEMORY_ORGANIZE_PROTECTED_PATTERNS` | 保護パスの一覧 | 保護パスの glob をカンマ区切りで上書き |
+| `MUGI_MEMORY_ORGANIZE_SECRET_PATTERNS` | 秘密情報パスの一覧 | 秘密情報パスの glob をカンマ区切りで上書き |
 
 ## プラグインとの接続
 

@@ -113,6 +113,35 @@ export const WANDER_RECENT_LIMIT = envInt('MUGI_WANDER_RECENT_LIMIT', 200);
 export const SELF_IMPROVE_TIMEOUT_SECONDS = envInt('MUGI_SELF_IMPROVE_TIMEOUT', 1800);
 export const MEMORY_ORGANIZE_TIMEOUT_SECONDS = envInt('MUGI_MEMORY_ORGANIZE_TIMEOUT', 900);
 
+// --- memory-organize PR pipeline ---
+
+export const MEMORY_ORGANIZE_BRANCH = process.env.MUGI_MEMORY_ORGANIZE_BRANCH || 'chore/memory-organize';
+export const MEMORY_ORGANIZE_AUTO_MERGE = envBool('MUGI_MEMORY_ORGANIZE_AUTO_MERGE', true);
+export const MEMORY_ORGANIZE_REPO = process.env.MUGI_MEMORY_ORGANIZE_REPO || 'lqvp/mugi-memory';
+// The memory repository has no GitHub Actions checks; CodeRabbit is advisory.
+export const MEMORY_ORGANIZE_REQUIRED_CHECKS = envList('MUGI_MEMORY_ORGANIZE_REQUIRED_CHECKS', []);
+export const MEMORY_ORGANIZE_CI_TIMEOUT_SECONDS = envInt('MUGI_MEMORY_ORGANIZE_CI_TIMEOUT', 900);
+export const MEMORY_ORGANIZE_REVIEW_TIMEOUT_SECONDS = envInt('MUGI_MEMORY_ORGANIZE_REVIEW_TIMEOUT', 600);
+export const MEMORY_ORGANIZE_MAX_FILES = envInt('MUGI_MEMORY_ORGANIZE_MAX_FILES', 20);
+export const MEMORY_ORGANIZE_MAX_LINES = envInt('MUGI_MEMORY_ORGANIZE_MAX_LINES', 600);
+export const MEMORY_ORGANIZE_PROTECTED_PATTERNS = envList('MUGI_MEMORY_ORGANIZE_PROTECTED_PATTERNS', [
+  'MEMORY.md',
+  'files/misskey-social/persona.md',
+  'files/misskey-social/PLAYBOOK.md',
+  'files/misskey-social/ledger.json',
+  'files/misskey-social/affinity.json',
+  'files/misskey-social/state.json',
+  'files/misskey-social/wander.json',
+  'files/misskey-social/users/**',
+]);
+export const MEMORY_ORGANIZE_SECRET_PATTERNS = envList('MUGI_MEMORY_ORGANIZE_SECRET_PATTERNS', [
+  'private/**',
+  '.env*',
+  '*.pem',
+  '*.key',
+  'credentials*',
+]);
+
 // --- self-improve PR pipeline ---
 
 // `0` keeps the previous behaviour: the runtime creates the PR and stops.

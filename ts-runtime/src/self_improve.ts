@@ -257,6 +257,22 @@ export type FinalizeOutcome = {
   restartRequested?: boolean;
 };
 
+export type GuardrailConfig = {
+  protectedPatterns: string[];
+  secretPatterns: string[];
+  maxFiles: number;
+  maxLines: number;
+};
+
+export function selfImproveGuardrails(): GuardrailConfig {
+  return {
+    protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
+    secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
+    maxFiles: config.SELF_IMPROVE_MAX_FILES,
+    maxLines: config.SELF_IMPROVE_MAX_LINES,
+  };
+}
+
 export type FinishOptions = {
   runner?: CommandRunner;
   workspace?: string;
@@ -270,13 +286,13 @@ export type FinishOptions = {
   ciTimeoutSeconds?: number;
 };
 
-type PipelineResult = { merged: boolean; restartRequested: boolean; failed: boolean; error?: string };
+export type PipelineResult = { merged: boolean; restartRequested: boolean; failed: boolean; error?: string };
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Deploy functions and the reviewer DSH come from their modules directly; the
 // `deploy`/`runReview` options exist only so tests can inject fakes.
-function resolveDeployDeps(deps?: DeployDeps): DeployDeps {
+export function resolveDeployDeps(deps?: DeployDeps): DeployDeps {
   return deps ?? {
     prepareDeploy: deploy.prepareDeploy,
     writePending: deploy.writePending,
@@ -330,19 +346,23 @@ function reviewComment(verdict: ReviewVerdict | null, approved: boolean): string
  * pushed. Only path patterns and the file count are checked here: the
  * authoritative file/line limits run against the created PR.
  */
-export function checkLocalGuardrails(files: string[], maxFiles: number = config.SELF_IMPROVE_MAX_FILES): string[] {
+export function checkLocalGuardrailsWith(files: string[], guardrails: GuardrailConfig): string[] {
   const errors: string[] = [];
   if (files.length === 0) errors.push('no files changed');
-  if (files.length > maxFiles) errors.push(`too many files changed: ${files.length} > ${maxFiles}`);
+  if (files.length > guardrails.maxFiles) errors.push(`too many files changed: ${files.length} > ${guardrails.maxFiles}`);
   for (const file of files) {
     errors.push(...pr_pipeline.validateChangedFiles([{ path: file, additions: 0, deletions: 0 }], {
-      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
-      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
+      protectedPatterns: guardrails.protectedPatterns,
+      secretPatterns: guardrails.secretPatterns,
       maxFiles: Number.MAX_SAFE_INTEGER,
       maxLines: Number.MAX_SAFE_INTEGER,
     }));
   }
   return errors;
+}
+
+export function checkLocalGuardrails(files: string[], maxFiles: number = config.SELF_IMPROVE_MAX_FILES): string[] {
+  return checkLocalGuardrailsWith(files, { ...selfImproveGuardrails(), maxFiles });
 }
 
 /**
@@ -367,7 +387,7 @@ function deleteRemoteBranch(branch: string, workspace: string, runner: CommandRu
   return result.status === 0 ? null : (result.stderr || result.stdout).trim();
 }
 
-async function runPipeline(opts: {
+export type PipelineOptions = {
   repo: string;
   pr: PrInfo;
   jobId: number;
@@ -383,19 +403,37 @@ async function runPipeline(opts: {
   autoMerge: boolean;
   requiredChecks: string[];
   ciTimeoutSeconds: number;
-}): Promise<PipelineResult> {
+  guardrails?: GuardrailConfig;
+  allowedHead?: (branch: string) => boolean;
+  deployAfterMerge?: boolean;
+  deleteBranch?: boolean;
+  requireMergeable?: boolean;
+  reviewTimeoutSeconds?: number;
+  reviewPatch?: string;
+  reviewMemoryDir?: string;
+};
+
+export async function runPullRequestPipeline(opts: PipelineOptions): Promise<PipelineResult> {
   const { repo, workspace, reportPath, runner, runReview, deployDeps, sleep } = opts;
   const expected = { head: opts.pr.headRefOid, base: opts.pr.baseRefOid };
+  const guardrails = opts.guardrails ?? selfImproveGuardrails();
+  const allowedHead = opts.allowedHead ?? pr_pipeline.isAllowedSelfImproveBranch;
+  const deployAfterMerge = opts.deployAfterMerge ?? true;
+  const deleteBranch = opts.deleteBranch ?? true;
+  const requireMergeable = opts.requireMergeable ?? false;
+  const reviewTimeoutSeconds = opts.reviewTimeoutSeconds ?? config.SELF_IMPROVE_REVIEW_TIMEOUT_SECONDS;
+  const reviewPatch = opts.reviewPatch ?? config.SELF_IMPROVE_REVIEW_PATCH;
+  const reviewMemoryDir = opts.reviewMemoryDir ?? config.MEMORY_DIR;
 
   // Files are available on the PR as soon as it is created: check the
   // guardrails first so a protected/secret path fails fast instead of waiting
   // for the full CI timeout.
   const earlyErrors = [
     ...pr_pipeline.validateChangedFiles(opts.pr.files, {
-      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
-      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
-      maxFiles: config.SELF_IMPROVE_MAX_FILES,
-      maxLines: config.SELF_IMPROVE_MAX_LINES,
+      protectedPatterns: guardrails.protectedPatterns,
+      secretPatterns: guardrails.secretPatterns,
+      maxFiles: guardrails.maxFiles,
+      maxLines: guardrails.maxLines,
     }),
   ];
   if (earlyErrors.length) {
@@ -427,6 +465,7 @@ async function runPipeline(opts: {
         timeoutSeconds: opts.ciTimeoutSeconds,
         intervalSeconds: config.SELF_IMPROVE_CI_POLL_SECONDS,
         sleep,
+        requireMergeable,
       },
     );
     finalPr = state.pr;
@@ -448,12 +487,12 @@ async function runPipeline(opts: {
   ]);
 
   const guardrailErrors = [
-    ...pr_pipeline.validatePrInfo(finalPr, { baseBranch: 'main' }),
+    ...pr_pipeline.validatePrInfo(finalPr, { baseBranch: 'main', allowedHead }),
     ...pr_pipeline.validateChangedFiles(finalPr.files, {
-      protectedPatterns: config.SELF_IMPROVE_PROTECTED_PATTERNS,
-      secretPatterns: config.SELF_IMPROVE_SECRET_PATTERNS,
-      maxFiles: config.SELF_IMPROVE_MAX_FILES,
-      maxLines: config.SELF_IMPROVE_MAX_LINES,
+      protectedPatterns: guardrails.protectedPatterns,
+      secretPatterns: guardrails.secretPatterns,
+      maxFiles: guardrails.maxFiles,
+      maxLines: guardrails.maxLines,
     }),
   ];
   appendSection(reportPath, deployDeps, 'Guardrails', [
@@ -507,17 +546,17 @@ async function runPipeline(opts: {
   try {
     modelPatch = createReviewModelPatch();
     const patches = modelPatch
-      ? [config.SELF_IMPROVE_REVIEW_PATCH, modelPatch]
-      : [config.SELF_IMPROVE_REVIEW_PATCH];
+      ? [reviewPatch, modelPatch]
+      : [reviewPatch];
     const reviewResult = await runReview(reviewPrompt, {
       jobId: null,
       dryRun: false,
       workspace,
       addDirs: [],
-      memoryDir: config.MEMORY_DIR,
+      memoryDir: reviewMemoryDir,
       maintenance: true,
       fresh: true,
-      timeout: config.SELF_IMPROVE_REVIEW_TIMEOUT_SECONDS,
+      timeout: reviewTimeoutSeconds,
       permissionMode: 'read-only',
       patches,
       isolatedGithub: true,
@@ -591,12 +630,20 @@ async function runPipeline(opts: {
   // the caller supplies the fallback report location.
   const deployReportPath = opts.deployReportPath;
 
-  const deleteError = deleteRemoteBranch(finalPr.headRefName, workspace, runner);
-  if (deleteError) {
-    appendSection(reportPath, deployDeps, 'Branch cleanup', [
-      `- branch: ${finalPr.headRefName}`,
-      `- error: ${deleteError}`,
+  if (deleteBranch) {
+    const deleteError = deleteRemoteBranch(finalPr.headRefName, workspace, runner);
+    if (deleteError) {
+      appendSection(reportPath, deployDeps, 'Branch cleanup', [
+        `- branch: ${finalPr.headRefName}`,
+        `- error: ${deleteError}`,
+      ]);
+    }
+  }
+  if (!deployAfterMerge) {
+    appendSection(reportPath, deployDeps, 'Deploy skipped', [
+      '- no deploy is configured for this repository',
     ]);
+    return { merged: true, restartRequested: false, failed: false };
   }
 
   let prepared: { backupDir: string; previousCommit: string };
@@ -694,7 +741,7 @@ export async function finalizeSelfImprove(opts: FinalizeOptions): Promise<Finali
     return { status: 'done' };
   }
 
-  const result = await runPipeline({
+  const result = await runPullRequestPipeline({
     repo,
     pr,
     jobId,
@@ -753,7 +800,7 @@ export async function processFinishJob(
   const deployDeps = resolveDeployDeps(deps.deploy);
   let result: PipelineResult;
   try {
-    result = await runPipeline({
+    result = await runPullRequestPipeline({
       repo,
       pr,
       jobId: job?.id ?? 0,

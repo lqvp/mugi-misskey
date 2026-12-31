@@ -6,10 +6,12 @@ import type { CommandRunner } from './command.ts';
 import * as deploy from './deploy.ts';
 import * as dsh_runner from './dsh_runner.ts';
 import * as health from './health.ts';
+import * as memory_organize from './memory_organize.ts';
 import * as misskey_api from './misskey_api.ts';
 import * as notify_scan from './notify_scan.ts';
 import * as preflight from './preflight.ts';
 import * as prompts from './prompts.ts';
+import * as pr_pipeline from './pr_pipeline.ts';
 import * as self_improve from './self_improve.ts';
 import * as specified from './specified.ts';
 import * as store from './store.ts';
@@ -283,7 +285,12 @@ export function maintenancePostflight(
       changed.add(raw);
       if (raw.includes(' -> ')) for (const part of raw.split(' -> ')) changed.add(part.trim());
     }
-    const forbidden = [...changed].filter((p) => p.startsWith('private/') || MAINTENANCE_FORBIDDEN_PATHS.has(p)).sort();
+    const forbidden = [...changed].filter((p) => (
+      p.startsWith('private/')
+      || MAINTENANCE_FORBIDDEN_PATHS.has(p)
+      || config.MEMORY_ORGANIZE_PROTECTED_PATTERNS.some((pattern) => pr_pipeline.matchesPattern(p, pattern))
+      || config.MEMORY_ORGANIZE_SECRET_PATTERNS.some((pattern) => pr_pipeline.matchesPattern(p, pattern))
+    )).sort();
     if (forbidden.length) return `maintenance guard: forbidden paths changed: ${forbidden.slice(0, 5).join(', ')}`;
   } catch (error: any) {
     return `maintenance guard failed: ${error.message}`;
@@ -404,6 +411,8 @@ async function handleSpecified(job: any, jobStore: store.JobStore): Promise<bool
 export type ProcessJobDeps = {
   finish?: (job: any, jobStore: store.JobStore) => Promise<{ restartRequested?: boolean }>;
   runner?: CommandRunner;
+  runAgent?: typeof dsh_runner.runAgent;
+  finalizeMemoryOrganize?: typeof memory_organize.finalizeMemoryOrganize;
 };
 
 export async function processJob(
@@ -478,7 +487,7 @@ export async function processJob(
   const key = sessionKey(job);
   let result: any;
   try {
-    result = await dsh_runner.runAgent(prompt, {
+    result = await (deps.runAgent ?? dsh_runner.runAgent)(prompt, {
       jobId: job.id,
       dryRun: false,
       sessionKey: key,
@@ -539,6 +548,34 @@ export async function processJob(
       jobStore.markSync(job.id, 'skipped');
       log(`done job=${job.id} kind=${job.kind} session=${result.session_id} report=${report || ''} restart_requested=${Boolean(outcome.restartRequested)}`);
       return outcome.restartRequested ? { restartRequested: true } : undefined;
+    }
+    if (job.kind === 'memory-organize') {
+      let outcome: self_improve.FinalizeOutcome;
+      try {
+        const finalize = deps.finalizeMemoryOrganize ?? memory_organize.finalizeMemoryOrganize;
+        outcome = await finalize({
+          job,
+          result,
+          context: maintenanceContext,
+          reportPath: report,
+          jobStore,
+          runner: deps.runner,
+        });
+      } catch (error: any) {
+        const message = `${error?.name || 'Error'}: ${error?.message || error}`;
+        errorLog(`memory-organize finalize failed job=${job.id} error=${message}`);
+        jobStore.markFailed(job.id, message);
+        return;
+      }
+      if (outcome.status === 'failed') {
+        errorLog(`failed job=${job.id} kind=${job.kind} error=${outcome.error}`);
+        jobStore.markFailed(job.id, outcome.error || 'memory-organize pipeline failed');
+        return;
+      }
+      jobStore.markDone(job.id);
+      jobStore.markSync(job.id, 'skipped');
+      log(`done job=${job.id} kind=${job.kind} session=${result.session_id} report=${report || ''}`);
+      return;
     }
     jobStore.markDone(job.id);
     jobStore.markSync(job.id, 'skipped');
