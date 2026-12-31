@@ -116,7 +116,14 @@ export async function finalizeMemoryOrganize(
   if (!pr) {
     // The agent normally fetched origin/main already, but a no-op run may not
     // have. Refresh the base before deciding whether there is anything to do.
-    git(workspace, ['fetch', 'origin', 'main'], runner);
+    const fetched = git(workspace, ['fetch', 'origin', 'main'], runner);
+    if (fetched.status !== 0) {
+      const detail = (fetched.stderr || fetched.stdout).trim() || `exited with ${fetched.status}`;
+      appendSection(reportPath, deployDeps, 'Pull request', [
+        `- git fetch origin main failed: ${detail}`,
+      ]);
+      return { status: 'failed', error: `git fetch origin main failed: ${detail}` };
+    }
     const ahead = git(workspace, ['rev-list', '--count', 'origin/main..HEAD'], runner);
     if (ahead.status === 0 && ahead.stdout.trim() === '0') {
       appendSection(reportPath, deployDeps, 'No changes', [
@@ -128,6 +135,25 @@ export async function finalizeMemoryOrganize(
       `- no open PR found for branch ${branch}`,
     ]);
     return { status: 'failed', error: `no open PR found for branch ${branch}` };
+  }
+
+  const nameStatus = git(workspace, ['diff', '--name-status', 'origin/main...HEAD'], runner);
+  if (nameStatus.status !== 0) {
+    const detail = (nameStatus.stderr || nameStatus.stdout).trim() || `exited with ${nameStatus.status}`;
+    return { status: 'failed', error: `git diff --name-status failed: ${detail}` };
+  }
+  const deleted = nameStatus.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('D\t') || line.startsWith('D '))
+    .map((line) => line.replace(/^D\s+/, ''))
+    .filter(Boolean);
+  if (deleted.length) {
+    appendSection(reportPath, deployDeps, 'Deleted files', [
+      '- memory-organize must not delete files; archive or move them instead',
+      ...deleted.slice(0, 20).map((file) => `- ${file}`),
+    ]);
+    return { status: 'failed', error: `memory-organize PR deletes files: ${deleted.slice(0, 5).join(', ')}` };
   }
 
   appendSection(reportPath, deployDeps, 'Pull request', [

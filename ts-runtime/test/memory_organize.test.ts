@@ -66,6 +66,8 @@ function fakeRunner(opts: {
   unknownViews?: number;
   mergeCommit?: { oid: string } | null;
   switchFail?: boolean;
+  nameStatus?: string;
+  fetchFail?: boolean;
   failOn?: (cmd: string, args: string[]) => CommandResult | null;
 } = {}) {
   const calls: Call[] = [];
@@ -84,6 +86,8 @@ function fakeRunner(opts: {
         return ok(state.detached ? '' : 'chore/memory-organize');
       }
       if (sub === 'rev-list') return ok(opts.ahead ?? '0');
+      if (sub === 'fetch' && opts.fetchFail) return { status: 128, stdout: '', stderr: 'network down' };
+      if (sub === 'diff' && args.includes('--name-status')) return ok(opts.nameStatus ?? '');
       if (sub === 'rev-parse' && args[3] === 'HEAD') return ok('m10');
       if (sub === 'checkout' && args.includes('--detach')) {
         state.detached = true;
@@ -335,6 +339,53 @@ test('finalizeMemoryOrganize fails when the worktree has uncommitted changes', a
   assert.equal(outcome.status, 'failed');
   assert.match(outcome.error ?? '', /uncommitted/i);
   assert.equal(calls.some((c) => c.cmd === 'gh'), false);
+  db.close();
+});
+
+test('finalizeMemoryOrganize fails when the PR deletes a file', async () => {
+  const db = newStore('deleted');
+  db.enqueue('memory-organize', 'deleted', {});
+  const job = db.claimNext()!;
+  const { runner, calls } = fakeRunner({
+    nameStatus: 'M\tfiles/misskey-social/curiosity.md\nD\tfiles/misskey-social/diary/2026-12-01.md\n',
+  });
+  const reviewCalls: any[] = [];
+  const reportPath = path.join(root, 'reports/deleted.md');
+  const outcome = await memory_organize.finalizeMemoryOrganize({
+    job,
+    result: { text: 'agent report' },
+    context: context(),
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}', reviewCalls),
+    deploy: fakeDeploy(),
+  });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /deletes files/);
+  assert.equal(reviewCalls.length, 0);
+  assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), false);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /Deleted files/);
+  db.close();
+});
+
+test('finalizeMemoryOrganize fails when the no-PR base refresh fails', async () => {
+  const db = newStore('fetch-fail');
+  db.enqueue('memory-organize', 'fetch-fail', {});
+  const job = db.claimNext()!;
+  const { runner } = fakeRunner({ pr: null, fetchFail: true });
+  const outcome = await memory_organize.finalizeMemoryOrganize({
+    job,
+    result: { text: 'nothing to do' },
+    context: context(),
+    reportPath: path.join(root, 'reports/fetch-fail.md'),
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy(),
+  });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /git fetch origin main failed/);
   db.close();
 });
 
