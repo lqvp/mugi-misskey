@@ -65,6 +65,7 @@ function fakeRunner(opts: {
   ahead?: string;
   unknownViews?: number;
   mergeCommit?: { oid: string } | null;
+  switchFail?: boolean;
   failOn?: (cmd: string, args: string[]) => CommandResult | null;
 } = {}) {
   const calls: Call[] = [];
@@ -89,6 +90,7 @@ function fakeRunner(opts: {
         return ok();
       }
       if (sub === 'switch') {
+        if (opts.switchFail) return { status: 1, stdout: '', stderr: 'cannot switch' };
         state.detached = false;
         return ok();
       }
@@ -192,8 +194,7 @@ test('memory-organize prompt tells the agent to resolve conflicts and leaves rev
   assert.match(prompt, /resolve the conflict in the affected memory files/);
   assert.match(prompt, /keeping both sides' entries without deleting any/);
   assert.match(prompt, /open or update a PR/);
-  assert.match(prompt, /The runtime checks the PR, runs an independent review, and merges it automatically when it is safe/);
-  assert.match(prompt, /do not wait for or try to merge it yourself/);
+  assert.match(prompt, /Review and merge are handled after you finish; do not wait for them/);
 });
 
 test('finalizeMemoryOrganize reviews and merges the open PR without deploy or branch deletion', async () => {
@@ -401,6 +402,28 @@ test('finalizeMemoryOrganize waits for UNKNOWN mergeability before merging', asy
   assert.equal(outcome.status, 'done');
   assert.ok(sleeps >= 1);
   assert.equal(calls.some((c) => c.cmd === 'gh' && c.args[1] === 'merge'), true);
+  db.close();
+});
+
+test('finalizeMemoryOrganize reports a workspace restore failure after detaching for review', async () => {
+  const db = newStore('restore-fail');
+  db.enqueue('memory-organize', 'restore-fail', {});
+  const job = db.claimNext()!;
+  const { runner } = fakeRunner({ switchFail: true });
+  const reportPath = path.join(root, 'reports/restore-fail.md');
+  const outcome = await memory_organize.finalizeMemoryOrganize({
+    job,
+    result: { text: 'agent report' },
+    context: context(),
+    reportPath,
+    jobStore: db,
+    runner,
+    runReview: reviewAgent('{"verdict":"approve","summary":"ok","findings":[]}'),
+    deploy: fakeDeploy(),
+  });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error ?? '', /restore/i);
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /Workspace restore/);
   db.close();
 });
 

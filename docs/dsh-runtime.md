@@ -220,6 +220,7 @@ Python 版のフォールバック runtime では、`self-improve` と `memory-o
 
 - DSH エージェントは `chore/memory-organize` ブランチで `origin/main` を取り込み、競合した場合はメモリファイルの両側の項目を残して解消してから、整理結果を commit / push して open PR を作成または更新します。マージは行いません。
 - worker はエージェント終了後、worktree が clean であることと、`chore/memory-organize` の open PR が 1 件であることを確認します。変更がない場合は PR を処理せず done にします。
+- マージまで完了した場合と、PR を open のまま残した場合（ガードレール違反、競合、レビュー reject、mergeable 待機のタイムアウトなど）は done、worktree が dirty や PR 不在、想定外エラーは failed にします。
 - PR の変更ファイルは保護パス（`MEMORY.md`、`files/misskey-social/persona.md`、`files/misskey-social/PLAYBOOK.md`、`files/misskey-social/ledger.json`、`files/misskey-social/affinity.json`、`files/misskey-social/state.json`、`files/misskey-social/wander.json`、`files/misskey-social/users/**`）、秘密情報パス（`private/**`、`.env*`、`*.pem`、`*.key`、`credentials*`）、変更ファイル数（既定 20）、変更行数（既定 600）を検査します。違反した PR はマージせず open のまま残します。
 - 必須 CI チェックはありません。`mergeable` が `UNKNOWN` の間は待機し、`CONFLICTING` になった場合はマージしません。PR の head と base が待機中に変わった場合も中断します。
 - 独立レビューは self-improve と同じ読み取り専用 DSH とオーバーレイ（`ts-runtime/dsh/self-improve-review.patch.yml`）で行い、承認してブロッキング指摘がない場合だけ `gh pr merge --merge --match-head-commit <head>` でマージします。判定は PR にコメントし、パースできない場合はマージしません。

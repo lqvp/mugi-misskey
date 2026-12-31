@@ -226,6 +226,12 @@ function maintenancePreflight(job: any, runner: CommandRunner = runCommand): { c
   try {
     gitOutput(workspace, ['rev-parse', '--show-toplevel'], runner);
     branch = gitOutput(workspace, ['branch', '--show-current'], runner);
+    if (!branch && job.kind === 'memory-organize') {
+      // The review checkout detaches HEAD. If a previous run stopped between
+      // checkout and restore, recover the persistent maintenance branch.
+      gitOutput(workspace, ['switch', config.MEMORY_ORGANIZE_BRANCH], runner);
+      branch = gitOutput(workspace, ['branch', '--show-current'], runner);
+    }
     head = gitOutput(workspace, ['rev-parse', 'HEAD'], runner);
   } catch (error: any) {
     return { context: null, error: `maintenance workspace is not a git worktree: ${error.message}` };

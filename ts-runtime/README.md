@@ -91,7 +91,7 @@ Python 版のフォールバック runtime にはこのパイプラインは入�
 
 ## memory-organize の自動チェック・レビュー・マージ
 
-memory-organize の DSH エージェントは `chore/memory-organize` ブランチで整理し、`origin/main` と競合したときは両側の項目を残して解消してから、commit / push して open PR を作成または更新します。worker は `src/memory_organize.ts` でその PR を引き継ぎ、worktree が clean であること、PR が `chore/memory-organize` 向けに 1 件だけ開いていること、変更パスがメモリ用ガードレール内であることを確認し、`mergeable` が `MERGEABLE` になるまで待ってから、self-improve と同じ独立レビューを実行します。承認されればマージし、デプロイと worker 再起動は行わず、ブランチも削除しません。変更がない場合は PR を処理せず done にします。
+memory-organize の DSH エージェントは `chore/memory-organize` ブランチで整理し、`origin/main` と競合したときは両側の項目を残して解消してから、commit / push して open PR を作成または更新します。worker は `src/memory_organize.ts` でその PR を引き継ぎ、worktree が clean であること、PR が `chore/memory-organize` 向けに 1 件だけ開いていること、変更パスがメモリ用ガードレール内であることを確認し、`mergeable` が `MERGEABLE` になるまで待ってから、self-improve と同じ独立レビューを実行します。承認されればマージし、デプロイと worker 再起動は行わず、ブランチも削除しません。変更がない場合は PR を処理せず done にします。マージ完了と、PR を open のまま残した場合（ガードレール違反、競合、レビュー reject、待機タイムアウトなど）は done、worktree が dirty や PR 不在、想定外エラーは failed にします。
 
 | 変数 | 既定値 | 用途 |
 | --- | --- | --- |
