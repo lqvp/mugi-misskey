@@ -93,6 +93,13 @@ function extractPage(html) {
   };
 }
 
+function sniffCharset(buffer) {
+  // Many older Japanese sites declare Shift_JIS / EUC-JP only in a meta tag.
+  const head = buffer.subarray(0, 4096).toString('latin1');
+  const match = /<meta\b[^>]*charset\s*=\s*["']?\s*([^"'\s/>;]+)/i.exec(head);
+  return match ? match[1] : null;
+}
+
 async function readTextCapped(response, signal) {
   const contentType = response.headers.get('content-type') || '';
   if (!/text\/|json|xml|javascript/i.test(contentType)) return '';
@@ -112,7 +119,7 @@ async function readTextCapped(response, signal) {
     chunks.push(value);
   }
   const buffer = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
-  const charset = /charset=["']?([^;"'\s]+)/i.exec(contentType)?.[1];
+  const charset = /charset=["']?([^;"'\s]+)/i.exec(contentType)?.[1] || sniffCharset(buffer);
   try {
     return new TextDecoder(charset || 'utf-8').decode(buffer);
   } catch {

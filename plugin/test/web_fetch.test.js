@@ -86,3 +86,27 @@ test('mugi_fetch stops after the redirect limit', async () => {
     await close(server);
   }
 });
+
+test('mugi_fetch decodes a page whose charset is declared only in a meta tag', async () => {
+  // Shift_JIS bytes for <title>日本語</title> and body text テスト.
+  const shiftJis = Buffer.from([
+    ...Buffer.from('<html><head><meta charset="shift_jis"><title>', 'ascii'),
+    0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea,
+    ...Buffer.from('</title></head><body>', 'ascii'),
+    0x83, 0x65, 0x83, 0x58, 0x83, 0x67,
+    ...Buffer.from('</body></html>', 'ascii'),
+  ]);
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(shiftJis);
+  });
+  await listen(server);
+  try {
+    const result = await fetchPublicPage(`http://127.0.0.1:${server.address().port}/`, { allowPrivate: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.title, '日本語');
+    assert.match(result.text, /テスト/);
+  } finally {
+    await close(server);
+  }
+});
