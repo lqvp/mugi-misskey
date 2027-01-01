@@ -306,6 +306,73 @@
             input: [text, image]
             reasoningEfforts: false
 - insert:
+    - id: llm-pi-ai-sakura
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: sakura
+        displayName: Sakura AI Engine
+        apiKeyEnv: SAKURA_AI_ENGINE_API_KEY
+        api: openai-completions
+        baseURL: https://api.ai.sakura.ad.jp/v1
+        defaultContextWindow: 131072
+        defaultMaxTokens: 32000
+        compat:
+          maxTokensField: max_tokens
+          supportsDeveloperRole: true
+          supportsStore: false
+          supportsStrictMode: false
+          supportsUsageInStreaming: true
+          supportsReasoningEffort: true
+          requiresReasoningContentOnAssistantMessages: false
+        models:
+          - id: preview/DeepSeek-V4.1-Flash-1017
+            name: DeepSeek V4.1 Flash 1017 (Sakura)
+            contextWindow: 1048575
+            maxTokens: 32000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: none
+              low: low
+              high: high
+              xhigh: xhigh
+              max: max
+          - id: gpt-oss-120b
+            name: gpt-oss-120b (Sakura)
+            contextWindow: 131072
+            maxTokens: 32000
+            input:
+              - text
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: preview/gemma-4-31B-it
+            name: Gemma 4 31B IT (Sakura)
+            contextWindow: 262144
+            maxTokens: 32000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: medium
+              high: high
+          - id: preview/Qwen3.6-35B-A3B
+            name: Qwen3.6 35B A3B (Sakura)
+            contextWindow: 262144
+            maxTokens: 32000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: medium
+              high: high
+- insert:
     - id: subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
       config:
@@ -327,6 +394,14 @@
             model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
           - provider: amd-radeon
             model: Gemma-4-31B-IT
+          - provider: sakura
+            model: preview/DeepSeek-V4.1-Flash-1017
+          - provider: sakura
+            model: gpt-oss-120b
+          - provider: sakura
+            model: preview/gemma-4-31B-it
+          - provider: sakura
+            model: preview/Qwen3.6-35B-A3B
 - id: tool-subagent
   config:
     provider: spawn
