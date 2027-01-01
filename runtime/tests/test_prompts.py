@@ -98,21 +98,20 @@ class PromptTests(unittest.TestCase):
         self.assertIn("mugi_emoji", prompt)
         self.assertIn("choose another", prompt)
 
-    def test_webhook_prompt_uses_glm_for_final_reply(self):
+    def test_webhook_prompt_uses_sakura_for_final_reply(self):
         prompt = prompts.build(
             "webhook",
             {"items": [{"id": "note:1", "type": "mention", "text": "hello"}]},
             "2026-12-24T12:00:00+09:00",
         )
         self.assertIn("reply subagent", prompt)
-        self.assertIn("provider `fireworks-glm`", prompt)
-        self.assertIn("model `accounts/fireworks/models/glm-5p3`", prompt)
-        self.assertIn("provider `amd-radeon`", prompt)
-        self.assertIn("model `Gemma-4-31B-IT`", prompt)
-        self.assertIn("provider `tokenharbor`", prompt)
-        self.assertIn("model `glm-5.3`", prompt)
+        self.assertIn("provider `sakura`, model `preview/DeepSeek-V4.1-Flash-1017`, and `reasoning_effort` `off`", prompt)
+        self.assertIn("provider `sakura`, model `gpt-oss-120b`, and `reasoning_effort` `low`", prompt)
+        self.assertIn("provider `sakura`, model `preview/gemma-4-31B-it`, and `reasoning_effort` `off`", prompt)
+        self.assertIn("provider `fireworks-glm` and model `accounts/fireworks/models/glm-5p3`", prompt)
+        self.assertIn("provider `amd-radeon` and model `Gemma-4-31B-IT`", prompt)
+        self.assertIn("provider `tokenharbor` and model `glm-5.3`", prompt)
         self.assertIn("If that also fails", prompt)
-        self.assertNotIn("reasoning_effort", prompt)
         self.assertIn("emotionally expressive Japanese voice", prompt)
         self.assertIn("show natural feelings", prompt)
         self.assertIn("The base mugi voice is the same for every reader", prompt)

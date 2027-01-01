@@ -352,11 +352,15 @@ test('prompts include PowerContext read-only guidance', () => {
   assert.match(memoryOrganize, /Do not modify PowerContext memories/);
 });
 
-test('prompts include the Gemma 4 and tokenharbor GLM reply fallback', () => {
+test('prompts use the Sakura reply model chain and keep the legacy fallbacks', () => {
   for (const kind of ['webhook', 'notify', 'notify-thread', 'wander']) {
     const prompt = prompts.build(kind, { items: [] }, '2026-12-25T00:00:00+09:00');
+    assert.match(prompt, /provider `sakura`, model `preview\/DeepSeek-V4\.1-Flash-1017`, and `reasoning_effort` `off`/);
+    assert.match(prompt, /provider `sakura`, model `gpt-oss-120b`, and `reasoning_effort` `low`/);
+    assert.match(prompt, /provider `sakura`, model `preview\/gemma-4-31B-it`, and `reasoning_effort` `off`/);
+    assert.match(prompt, /provider `fireworks-glm` and model `accounts\/fireworks\/models\/glm-5p3`/);
     assert.match(prompt, /provider `amd-radeon` and model `Gemma-4-31B-IT`/);
-    assert.match(prompt, /If that also fails, retry with provider `tokenharbor` and model `glm-5\.3`/);
+    assert.match(prompt, /provider `tokenharbor` and model `glm-5\.3`/);
   }
 });
 
