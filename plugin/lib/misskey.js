@@ -26,6 +26,9 @@ const MAX_MENTIONS = 3;
 const MAX_ANCESTORS = 6;
 const SOCIAL_LOCK_TIMEOUT_MS = 30_000;
 const SOCIAL_LOCK_STALE_MS = 60_000;
+// A reply reservation is held only while one mugi_note call is in flight.
+// Drop stale entries so a killed worker cannot block that note forever.
+const REPLY_RESERVATION_TTL_MS = 10 * 60 * 1000;
 const ALLOWED_UPLOAD_SEGMENTS = new Set(['assets', 'sandbox', 'diary']);
 const FORBIDDEN_SEGMENTS = new Set(['private', '.git', '.env', 'node_modules']);
 const VISIBILITY_RANK = { specified: 0, followers: 1, home: 2, public: 3 };
@@ -738,6 +741,10 @@ export function createMisskeyClient(
     const preparedFiles = fileEntries.map(prepareFileEntry);
     await withSocialLock(async () => {
       const value = await readLedgerRaw();
+      const reservationCutoff = now() - REPLY_RESERVATION_TTL_MS;
+      value.reply_reservations = value.reply_reservations.filter(
+        (entry) => entry?.note_id && (entry?.t || 0) * 1000 > reservationCutoff,
+      );
       if (reply && !force) {
         if (value.replied.includes(reply)) {
           throw new Error(

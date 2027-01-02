@@ -210,6 +210,59 @@ test('note refuses a duplicate reply unless forced', async () => {
   await assert.rejects(client.note({ text: 'again', reply: 'n1' }), /already replied/);
 });
 
+test('note refuses a reply while another reply reservation is fresh', async () => {
+  const nowMs = 1_800_000_000_000;
+  const { client, socialDir } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [],
+      reply_reservations: [{ note_id: 'n1', t: nowMs / 1000 - 60 }],
+    }),
+  );
+  await assert.rejects(
+    client.note({ text: 'hello', reply: 'n1' }),
+    /already in progress/,
+  );
+});
+
+test('note clears a stale reply reservation after an interrupted reply', async () => {
+  const nowMs = 1_800_000_000_000;
+  const { client, socialDir } = await fixture({
+    'notes/show': async () => ({
+      id: 'n1',
+      user: { id: 'u1', username: 'alice', host: null },
+    }),
+    'users/relation': async () => [{ isFollowing: true, isFollowed: true }],
+    i: async () => ({ username: 'mugi' }),
+    'notes/create': async () => ({ createdNote: { id: 'n2' } }),
+  });
+  await fs.writeFile(
+    path.join(socialDir, 'ledger.json'),
+    JSON.stringify({
+      replied: [],
+      reactions: [],
+      pending_replies: [],
+      reply_reservations: [{ note_id: 'n1', t: nowMs / 1000 - 11 * 60 }],
+    }),
+  );
+  const result = await client.note({ text: 'hello', reply: 'n1' });
+  assert.equal(result.id, 'n2');
+  const ledger = JSON.parse(await fs.readFile(path.join(socialDir, 'ledger.json'), 'utf8'));
+  assert.deepEqual(ledger.reply_reservations, []);
+  assert.deepEqual(ledger.replied, ['n1']);
+});
+
 test('note refuses a non-mutual reply unless forced', async () => {
   const { client } = await fixture({
     'notes/show': async () => ({
